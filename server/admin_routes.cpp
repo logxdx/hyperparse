@@ -88,7 +88,11 @@ void register_admin_routes(ServerContext &ctx) {
 
   // Self-describing API: GET / (JSON index), GET /docs (text), JSON 404 pointing at both.
   app.registerHandler(
-      "/", [](const drogon::HttpRequestPtr &, Callback &&cb) { cb(json_response(api_index())); }, {drogon::Get});
+      "/",
+      [](const drogon::HttpRequestPtr &req, Callback &&cb) {
+        cb(wants_html(req) ? ui_page_response() : json_response(api_index()));
+      },
+      {drogon::Get});
   app.registerHandler(
       "/docs",
       [&ctx](const drogon::HttpRequestPtr &req, Callback &&cb) {

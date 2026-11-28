@@ -3,6 +3,7 @@
 #include "core/common/errors.h"
 #include "core/engine/trt/engine_loader.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <format>
 #include <fstream>
@@ -14,7 +15,13 @@ using namespace hp::core::engine;
 
 TrtEngine::TrtEngine(const std::string &model_path) : model_path_(model_path) {}
 
-TrtEngine::~TrtEngine() noexcept { destroy_graphs(); }
+TrtEngine::~TrtEngine() noexcept {
+  destroy_graphs();
+  // Contexts before the arena they point into.
+  context_.reset();
+  profile_ctx_.clear();
+  if (shared_arena_) cudaFree(shared_arena_);
+}
 
 bool TrtEngine::graphs_enabled() {
   // Default ON: a clean free-GPU A/B (FUNSD, tiny tier, 2026-07-01) measured baked
@@ -239,10 +246,19 @@ void TrtEngine::select_profile(int profile_idx, cudaStream_t stream) {
     return;
   }
 
-  context_->setOptimizationProfileAsync(profile_idx, stream);
-  current_profile_ = profile_idx;
-  // Invalidate cached dims — new profile requires setInputShape again
-  last_input_dims_ = {};
+  if (!profile_ctx_.empty()) {
+    // A context per profile (use_profile_contexts): switch contexts, keep each one's shape.
+    profile_dims_[static_cast<size_t>(current_profile_)] = last_input_dims_;
+    profile_ctx_[static_cast<size_t>(current_profile_)] = std::move(context_);
+    context_ = std::move(profile_ctx_[static_cast<size_t>(profile_idx)]);
+    current_profile_ = profile_idx;
+    last_input_dims_ = profile_dims_[static_cast<size_t>(profile_idx)];
+  } else {
+    context_->setOptimizationProfileAsync(profile_idx, stream);
+    current_profile_ = profile_idx;
+    // Invalidate cached dims — new profile requires setInputShape again
+    last_input_dims_ = {};
+  }
 
   // Conservatively re-bind ALL tensor addresses after a profile switch. NVIDIA
   // does not document whether addresses survive one (shapes are profile-scoped
@@ -255,6 +271,43 @@ void TrtEngine::select_profile(int profile_idx, cudaStream_t stream) {
   if (bound_output_) context_->setTensorAddress(output_name_.c_str(), bound_output_);
   for (const auto &[name, ptr] : extra_addrs_)
     if (ptr) context_->setTensorAddress(name.c_str(), ptr);
+}
+
+bool TrtEngine::use_profile_contexts(cudaStream_t stream) {
+  const int n = engine_ ? engine_->getNbOptimizationProfiles() : 0;
+  if (n < 2 || !profile_ctx_.empty()) return true;
+  int64_t arena = 0;
+  for (int p = 0; p < n; ++p) arena = std::max(arena, engine_->getDeviceMemorySizeForProfileV2(p));
+  void *mem = nullptr;
+  if (arena > 0 && cudaMalloc(&mem, static_cast<size_t>(arena)) != cudaSuccess) {
+    cudaGetLastError();
+    return false;
+  }
+  std::vector<std::unique_ptr<nvinfer1::IExecutionContext>> ctx(static_cast<size_t>(n));
+  for (int p = 0; p < n; ++p) {
+    ctx[static_cast<size_t>(p)].reset(
+        engine_->createExecutionContext(nvinfer1::ExecutionContextAllocationStrategy::kUSER_MANAGED));
+    if (!ctx[static_cast<size_t>(p)]) {
+      ctx.clear();
+      if (mem) cudaFree(mem);
+      return false;
+    }
+    if (mem) ctx[static_cast<size_t>(p)]->setDeviceMemoryV2(mem, arena);
+    if (p > 0) ctx[static_cast<size_t>(p)]->setOptimizationProfileAsync(p, stream);
+  }
+  cudaStreamSynchronize(stream);
+  // Profile 0's context replaces the single one (which held memory for every profile).
+  context_ = std::move(ctx[0]);
+  profile_ctx_ = std::move(ctx);
+  profile_dims_.assign(static_cast<size_t>(n), nvinfer1::Dims{});
+  shared_arena_ = mem;
+  current_profile_ = 0;
+  last_input_dims_ = {};
+  if (bound_input_) context_->setTensorAddress(input_name_.c_str(), bound_input_);
+  if (bound_output_) context_->setTensorAddress(output_name_.c_str(), bound_output_);
+  for (const auto &[name, ptr] : extra_addrs_)
+    if (ptr) context_->setTensorAddress(name.c_str(), ptr);
+  return true;
 }
 
 int TrtEngine::num_profiles() const noexcept {

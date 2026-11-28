@@ -15,6 +15,13 @@ namespace hp {
 namespace {
 using Clock = std::chrono::steady_clock;
 double ms_since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
+// Device memory in use (MiB), after the device is idle.
+double used_mib() {
+  (void)cudaDeviceSynchronize();
+  size_t free_b = 0, total_b = 0;
+  if (cudaMemGetInfo(&free_b, &total_b) != cudaSuccess) return 0;
+  return static_cast<double>(total_b - free_b) / (1 << 20);
+}
 }  // namespace
 
 uint8_t *LayoutLane::page_buffer(size_t bytes) {
@@ -33,25 +40,35 @@ ModelSet::ModelSet(const ModelConfig &cfg) : cfg_(cfg) {
   // (engine_loader.h), and the plans are batch-1 because a batch-8 plan ran out
   // of memory on this 6 GB card with two lanes.
   const std::string dfine = d + "/" + kLayoutPlan;
+  double m = used_mib();
+  auto mark = [&](double &field) {
+    const double now = used_mib();
+    field = now - m;
+    m = now;
+  };
   auto t = Clock::now();
   for (auto &lane : lanes_) {
     lane = std::make_unique<LayoutLane>();
     if (!lane->layout.load(dfine, kLayoutSize)) throw std::runtime_error("D-FINE load failed: " + dfine);
   }
   load_times_.layout_ms = ms_since(t);
+  mark(load_times_.layout_mib);
   if (cfg_.ocr) {
     t = Clock::now();
     det_ = std::make_unique<TextDet>();
     if (!det_->load(d + "/det_small_fp16.plan", cfg_.det_max_side)) throw std::runtime_error("det load failed: " + d);
     load_times_.det_ms = ms_since(t);
+    mark(load_times_.det_mib);
     t = Clock::now();
     rec_ = load_text_recognizer(cfg_.rec, d + "/" + (cfg_.rec == RecMode::kWidthBucket ? kRecProbsPlan : kRecLogitsPlan),
                                 d + "/keys_small.txt", ocr_stream_);
     load_times_.rec_ms = ms_since(t);
+    mark(load_times_.rec_mib);
     // Page orientation: optional (doc_ori.plan exists only when the models dir carries doc_ori.onnx).
     if (cfg_.orient && std::ifstream(d + "/doc_ori.plan").good()) {
       orient_ = std::make_unique<DocOrient>();
       if (!orient_->load(d + "/doc_ori.plan")) throw std::runtime_error("orientation load failed: " + d);
+      mark(load_times_.orient_mib);
     }
   }
   if (cfg_.formula) {
@@ -60,6 +77,7 @@ ModelSet::ModelSet(const ModelConfig &cfg) : cfg_(cfg) {
     if (!formula_->load(d + "/formula")) throw std::runtime_error("formula load failed: " + d + "/formula");
     if (const char *dump = std::getenv("HP_DUMP_FORMULA")) formula_->dump_dir = dump;  // debug: encoder inputs + tokens
     load_times_.formula_ms = ms_since(t);
+    mark(load_times_.formula_mib);
   }
   if (cfg_.tables) {
     t = Clock::now();
@@ -67,6 +85,7 @@ ModelSet::ModelSet(const ModelConfig &cfg) : cfg_(cfg) {
     const std::string plan = d + "/" + table_plan(cfg_.tables_precision);
     if (!tablenet_->load(plan)) throw std::runtime_error("LayoutNet load failed: " + plan);
     load_times_.tables_ms = ms_since(t);
+    mark(load_times_.tables_mib);
   }
   if (cfg_.ordernet) {
     t = Clock::now();
@@ -74,6 +93,7 @@ ModelSet::ModelSet(const ModelConfig &cfg) : cfg_(cfg) {
     const std::string plan = d + "/" + order_plan(cfg_.order_precision);
     if (!ordernet_->load(plan)) throw std::runtime_error("OrderNet load failed: " + plan);
     load_times_.order_ms = ms_since(t);
+    mark(load_times_.order_mib);
   }
 }
 
@@ -101,6 +121,7 @@ void ModelSet::synchronize() {
 // The page is white with dark word-like bars, so det finds boxes and rec and
 // formula see ink. Outputs are discarded. Measured effect: see engine.h.
 void ModelSet::warmup() {
+  const double m0 = used_mib();
   constexpr int W = 1275, H = 1650;  // US Letter at 150 DPI, the default OCR render
   std::vector<uint8_t> px(static_cast<size_t>(W) * H * 3, 255);
   auto ink = [&](int x0, int y0, int x1, int y1) {
@@ -186,6 +207,7 @@ void ModelSet::warmup() {
     (void)ordernet_->forward(on::line_features(lines, 1275, 1650), static_cast<int>(lines.size()), table_stream_);
   }
   synchronize();
+  load_times_.warmup_mib = used_mib() - m0;
 }
 
 }  // namespace hp

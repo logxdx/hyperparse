@@ -17,7 +17,8 @@ const std::vector<Endpoint> &endpoints() {
       {"GET", "/health/live", "liveness probe: 200 \"ok\" while serving"},
       {"GET", "/health/ready", "readiness probe: 200, or 503 while shutting down"},
       {"GET", "/metrics", "Prometheus metrics"},
-      {"GET", "/", "this endpoint list as JSON"},
+      {"GET", "/ui", "web UI: upload a PDF, see its pages stream in as Markdown / JSON"},
+      {"GET", "/", "this endpoint list as JSON (the web UI for browsers)"},
       {"GET", "/docs", "full API docs (plain text)"},
   };
   return e;

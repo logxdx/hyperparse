@@ -4,6 +4,7 @@
 #include <numeric>
 #include <stdexcept>
 
+#include "rec_profiles.h"
 #include "core/kernels/kernels.h"
 #include "core/recognition/ctc_decode.h"
 #include "core/recognition/rec_geometry.h"
@@ -14,12 +15,14 @@ namespace hp {
 bool RecBatcher::load(const std::string &plan, const std::string &dict) {
   engine_ = std::make_unique<hp::core::engine::TrtEngine>(plan);
   if (!engine_->load()) return false;
+  // A context per width band (rec_profiles.h), sharing one arena: batches change band often.
+  if (!engine_->use_profile_contexts(nullptr)) return false;
   nvinfer1::Dims d{};
   d.nbDims = 4;
   d.d[0] = 1;
   d.d[1] = 3;
   d.d[2] = kH;
-  d.d[3] = 320;
+  d.d[3] = kRecProfiles[0].max_w;  // profile 0 is active after load
   int seq = 0;
   engine_->probe_output_dims(d, seq, classes_);
   labels_.push_back("blank");
@@ -64,15 +67,19 @@ void RecBatcher::enqueue(const hp::core::GpuImage &img, std::span<const RecGroup
       slot_out_.push_back(n_out_ + order[i]);
       slot_box.push_back(&boxes[order[i]]);
     }
+    // Lines ascend in width, so the batch's widest line is the one just added; the batch
+    // must fit the profile of that width (rec_profiles.h: <= 8192 columns, <= 32 lines).
     for (int beg = 0; beg < n;) {
-      int end = beg, W = 0;
-      while (end < n && end - beg < kMaxBatch) {
+      int end = beg, W = 0, prof = 0;
+      while (end < n) {
         const int nw = std::max(W, w[order[end]]);
-        if (end > beg && (end - beg + 1) * nw > kColumnBudget) break;
+        const int np = rec_profile_for(nw);
+        if (end > beg && end - beg + 1 > kRecProfiles[np].max_b) break;
         W = nw;
+        prof = np;
         ++end;
       }
-      bs_.push_back({slot0 + beg, slot0 + end, W, in_total, rows_total, W / 8, grp.no_cjk});
+      bs_.push_back({slot0 + beg, slot0 + end, W, prof, in_total, rows_total, W / 8, grp.no_cjk});
       in_total += (size_t)(end - beg) * 3 * kH * W;
       rows_total += (size_t)(end - beg) * (W / 8);
       beg = end;
@@ -101,6 +108,7 @@ void RecBatcher::enqueue(const hp::core::GpuImage &img, std::span<const RecGroup
     d.d[1] = 3;
     d.d[2] = kH;
     d.d[3] = b.W;
+    engine_->select_profile(b.profile, s);
     engine_->bind_io(d_in_.get() + b.in_off, d_out_.get());
     if (!engine_->infer_dynamic(d, s)) throw std::runtime_error("rec execute failed");
     b.T = engine_->get_output_dims().d[1];

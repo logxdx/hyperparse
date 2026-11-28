@@ -55,6 +55,11 @@ struct ModelLoadTimes {
   double formula_ms = 0;  // encoder + prep + decode step
   double tables_ms = 0;   // LayoutNet
   double order_ms = 0;    // OrderNet
+  // Device memory each component took when it loaded (MiB; cudaMemGetInfo deltas, so
+  // another process allocating at the same time skews them). Buffers that grow on
+  // first use (page buffers, formula KV) show up in warmup_mib instead.
+  double layout_mib = 0, det_mib = 0, rec_mib = 0, orient_mib = 0, formula_mib = 0, tables_mib = 0, order_mib = 0;
+  double warmup_mib = 0;
 };
 
 // One layout lane: a D-FINE context, the page buffer it reads, and its stream.

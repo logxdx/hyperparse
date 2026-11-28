@@ -3,6 +3,7 @@
 #include <NvInfer.h>
 #include <NvOnnxParser.h>
 
+#include <algorithm>
 #include <chrono>
 #include <deque>
 #include <cstdio>
@@ -18,6 +19,9 @@
 #include <unordered_set>
 
 #include <cuda_fp16.h>
+#include <cuda_runtime.h>
+
+#include "rec_profiles.h"
 
 namespace hp {
 namespace fs = std::filesystem;
@@ -224,20 +228,24 @@ void pad_length_axis(nvinfer1::INetworkDefinition &net, const std::vector<std::s
 
 std::vector<PlanSpec> make_specs() {
   std::vector<PlanSpec> s;
-  // PP-OCR det: dynamic up to 1600 (multi_resize emits <= 1280 by default; 1600 leaves room).
+  // PP-OCR det: batch 1 (text_det.cpp only runs one page or packed canvas at a time), dynamic up to
+  // 1600 (multi_resize emits <= 1280 by default; 1600 leaves room). Batch 2 doubled the arena.
   s.push_back({"det_small_fp16.onnx", "det_small_fp16.plan", ModelGroup::kOcr,
-               {{{"x", {1, 3, 32, 32}, {1, 3, 1280, 992}, {2, 3, 1600, 1600}}}}});
-  // PP-OCR rec: profile 0 dynamic, then one fixed profile per kRecGraphProfiles entry, in order.
-  // Column-budget rec (rec_batcher.h): logits output, profile 0 only.
-  PlanSpec rec{"rec_small_fp16.onnx", kRecLogitsPlan, ModelGroup::kOcr,
-               {{{"x", {1, 3, 48, 48}, {32, 3, 48, 320}, {32, 3, 48, 4000}}}}};
+               {{{"x", {1, 3, 32, 32}, {1, 3, 1280, 992}, {1, 3, 1600, 1600}}}}});
+  // Column-budget rec (rec_batcher.h): logits output, one profile per width band (rec_profiles.h),
+  // each at most 8192 columns, so the context's arena is sized for 8k columns, not 32 x 4000.
+  PlanSpec rec{"rec_small_fp16.onnx", kRecLogitsPlan, ModelGroup::kOcr, {}};
+  for (const RecProfile &p : kRecProfiles)
+    rec.profiles.push_back({{"x", {1, 3, 48, 48}, {p.max_b, 3, 48, p.max_w}, {p.max_b, 3, 48, p.max_w}}});
   rec.variant = "logits";
   rec.logits_output = true;
   s.push_back(rec);
-  // Width-bucket rec (--rec bucket): softmax output, plus the fixed graph profiles.
+  // Width-bucket rec (--rec bucket): softmax output, profile 0 dynamic, then one fixed profile per
+  // graph shape below, in order.
   rec.plan = kRecProbsPlan;
   rec.variant = "probs";
   rec.logits_output = false;
+  rec.profiles = {{{"x", {1, 3, 48, 48}, {32, 3, 48, 320}, {32, 3, 48, 4000}}}};
   const int64_t graphs[][2] = {{8, 320}, {16, 320}, {24, 320}, {32, 320}, {8, 480}, {16, 480},
                                {24, 480}, {32, 480}, {8, 800}, {16, 800}, {8, 1600}, {8, 4000}};
   for (const auto &g : graphs) rec.profiles.push_back({fixed("x", {g[0], 3, 48, g[1]})});
@@ -345,7 +353,14 @@ void build_plan(const PlanSpec &spec, const std::string &onnx_dir, const std::st
     throw std::runtime_error("no FP32 casts to strip in " + onnx);
   if (!spec.len_inputs.empty()) pad_length_axis(*net, spec.len_inputs, spec.len_outputs, spec.len_axis, spec.plan);
   std::unique_ptr<nvinfer1::IBuilderConfig> cfg(builder->createBuilderConfig());
-  cfg->setMemoryPoolLimit(nvinfer1::MemoryPoolType::kWORKSPACE, static_cast<size_t>(spec.workspace_gb * (1ull << 30)));
+  // Tactic workspace: the spec's, but at most 60% of the free device memory, so a small GPU
+  // (or one shared with a desktop) builds with fewer tactics instead of failing. On a 6 GB card
+  // with nothing else running this changes nothing.
+  size_t workspace = static_cast<size_t>(spec.workspace_gb * (1ull << 30));
+  size_t free_b = 0, total_b = 0;
+  if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess) workspace = std::min(workspace, free_b / 10 * 6);
+  (void)cudaGetLastError();
+  cfg->setMemoryPoolLimit(nvinfer1::MemoryPoolType::kWORKSPACE, workspace);
   for (const Profile &p : spec.profiles) {
     nvinfer1::IOptimizationProfile *prof = builder->createOptimizationProfile();
     for (const InputRange &in : p) {

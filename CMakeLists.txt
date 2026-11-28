@@ -157,6 +157,7 @@ add_library(hp_core STATIC
   src/rec_batcher.cpp
   src/text_recognizer.cpp
   src/model_set.cpp
+  src/gpu_memory.cpp
   src/ocr_stage.cpp
   src/page_pipeline.cpp
   src/page_json.cpp
@@ -206,6 +207,9 @@ add_executable(render_pool_test tests/render_pool_test.cpp)
 target_link_libraries(render_pool_test PRIVATE hp_core)
 set_target_properties(render_pool_test PROPERTIES BUILD_RPATH "${TRT_LIB_DIR};${PDFIUM_DIR}/lib")
 
+add_executable(rec_profiles_test tests/rec_profiles_test.cpp)
+target_include_directories(rec_profiles_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_options(rec_profiles_test PRIVATE -O2 -Wall -Wextra)
 add_executable(table_fix_test tests/table_fix_test.cpp)
 target_link_libraries(table_fix_test PRIVATE hp_core)
 target_compile_options(table_fix_test PRIVATE -O2 -Wall -Wextra)
@@ -258,7 +262,17 @@ if(HP_SERVER)
   endif()
 endif()
 if(Drogon_FOUND)
+  # The web UI (server/ui/index.html), compiled into the binary as a string.
+  set(HP_UI_HEADER ${CMAKE_BINARY_DIR}/generated/ui_html.h)
+  add_custom_command(
+    OUTPUT ${HP_UI_HEADER}
+    COMMAND ${CMAKE_COMMAND} -DIN=${CMAKE_SOURCE_DIR}/server/ui/index.html -DOUT=${HP_UI_HEADER} -DNAME=kUiHtml
+            -P ${CMAKE_SOURCE_DIR}/cmake/embed_text.cmake
+    DEPENDS ${CMAKE_SOURCE_DIR}/server/ui/index.html ${CMAKE_SOURCE_DIR}/cmake/embed_text.cmake
+    COMMENT "Embedding server/ui/index.html")
   add_executable(hyperparse_server
+    ${HP_UI_HEADER}
+    server/ui_routes.cpp
     server/main.cpp
     server/server_config.cpp
     server/bootstrap.cpp
@@ -268,6 +282,7 @@ if(Drogon_FOUND)
     server/model_routes.cpp
     server/admin_routes.cpp
     server/api_docs.cpp)
+  target_include_directories(hyperparse_server PRIVATE ${CMAKE_BINARY_DIR}/generated)
   target_link_libraries(hyperparse_server PRIVATE hp_core Drogon::Drogon)
   target_compile_options(hyperparse_server PRIVATE -O3 -march=native -Wall -Wextra)
   set_target_properties(hyperparse_server PROPERTIES BUILD_RPATH "${TRT_LIB_DIR};${PDFIUM_DIR}/lib")

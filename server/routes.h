@@ -27,8 +27,16 @@
 //   GET /health/ready           200 unless shutting down. Models load on demand, so
 //                               an unloaded engine is still ready.
 //   GET /metrics                Prometheus text (metrics.h)
-//   GET /, /docs                endpoint index (JSON) and full API docs (text): api_docs.h
+//   GET /, /docs                endpoint index (JSON) and full API docs (text): api_docs.h.
+//                               A browser (Accept: text/html) asking for / gets the web UI.
 //   anything else               404 NOT_FOUND
+//
+// Web UI
+//   GET /ui                     upload a PDF, watch its pages stream in, read the
+//                               Markdown / JSON (server/ui/index.html, embedded)
+
+#include <drogon/HttpRequest.h>
+#include <drogon/HttpResponse.h>
 
 #include "context.h"
 
@@ -38,5 +46,10 @@ void register_parse_routes(ServerContext &ctx);
 void register_model_routes(ServerContext &ctx);
 // Health, metrics, and the request-id / timing / metrics middleware.
 void register_admin_routes(ServerContext &ctx);
+void register_ui_routes(ServerContext &ctx);
+
+// The web UI page, and whether a request is a browser asking for HTML.
+drogon::HttpResponsePtr ui_page_response();
+bool wants_html(const drogon::HttpRequestPtr &req);
 
 }  // namespace hp::server

@@ -33,6 +33,7 @@ namespace hp {
 
 class RecBatcher final : public TextRecognizer {
  public:
+  // Batch limits come from the plan's profiles (rec_profiles.h): <= 32 lines, <= 8192 columns.
   static constexpr int kH = 48, kMaxBatch = 32, kColumnBudget = 8192, kMaxW = 4000;
 
   bool load(const std::string &plan, const std::string &dict);
@@ -59,7 +60,7 @@ class RecBatcher final : public TextRecognizer {
 
   // The enqueued work, for collect(). Batch lines [beg, end) index slot_out_.
   struct Batch {
-    int beg, end, W;
+    int beg, end, W, profile;
     size_t in_off, row_off;
     int T;
     bool no_cjk;

@@ -38,6 +38,7 @@ int main(int argc, char **argv) try {
   hp::server::register_admin_routes(ctx);
   hp::server::register_parse_routes(ctx);
   hp::server::register_model_routes(ctx);
+  hp::server::register_ui_routes(ctx);
 
   HP_LOG_INFO("hyperparse_server listening", "host", std::string_view(cfg.host), "port", cfg.port, "page_workers",
                 engine.config().workers, "concurrent_docs", engine.config().concurrent_documents, "max_queue", cfg.max_queue, "idle_unload_s",

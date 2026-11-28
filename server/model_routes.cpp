@@ -20,8 +20,28 @@ nlohmann::json status_json(const ServerContext &ctx) {
   const Engine &e = ctx.engine;
   const LifecycleStats l = e.lifecycle();
   const ModelConfig &m = e.config().models;
+  // The device now, and what the last load fitted into it (gpu_memory.h). The Engine
+  // forked its page workers at construction, so touching CUDA here is safe.
+  const GpuInfo g = query_gpu();
+  const GpuMemoryPlan &p = l.memory;
+  const ModelLoadTimes &t = l.last_load;
+  nlohmann::json gpu = {{"name", g.name},
+                        {"sm", g.sm},
+                        {"total_mib", g.total_mib},
+                        {"free_mib", g.free_mib},
+                        {"used_mib", g.total_mib - g.free_mib},
+                        {"mode", e.config().gpu_memory == GpuMemoryMode::kAuto ? "auto" : "full"}};
+  if (l.loads > 0) {
+    gpu["profile"] = p.profile;
+    gpu["left_out"] = p.left_out;
+    gpu["free_mib_at_load"] = p.free_mib;
+    gpu["models_mib"] = {{"layout", t.layout_mib}, {"det", t.det_mib},       {"rec", t.rec_mib},
+                         {"orient", t.orient_mib}, {"formula", t.formula_mib}, {"tables", t.tables_mib},
+                         {"order", t.order_mib},   {"warmup", t.warmup_mib}};
+  }
   return {
       {"loaded", e.loaded()},
+      {"gpu", gpu},
       {"idle_unload_s", e.idle_unload().count() / 1000.0},
       {"config",
        {{"dir", m.dir},

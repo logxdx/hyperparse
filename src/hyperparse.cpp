@@ -48,6 +48,8 @@ constexpr const char *kUsage =
     "Engine:\n"
     "  --workers N            page-rendering worker processes (0 = auto)\n"
     "  --assembly-threads N   threads assembling pages: LayoutNet, OrderNet, Markdown (3)\n"
+    "  --gpu-memory M         auto: leave out the formula model, then LayoutNet, when the\n"
+    "                         GPU's free memory is short (default); full: load everything\n"
     "  --no-warmup            skip the warm-up; stats then include the cold start\n"
     "\n"
     "Models:\n"
@@ -93,6 +95,7 @@ Args parse_args(int argc, char **argv) {
     else if (k == "--det-side") a.engine.models.det_max_side = to_int(k, next());
     else if (k == "--workers") a.engine.workers = to_int(k, next());
     else if (k == "--assembly-threads") a.engine.assembly_threads = std::max(1, to_int(k, next()));
+    else if (k == "--gpu-memory") a.engine.gpu_memory = hp::parse_gpu_memory_mode(next());
     else if (k == "--models") a.engine.models.dir = next();
     else if (k == "--no-formula") a.engine.models.formula = a.parse.formulas = false;
     else if (k == "--no-tables") a.engine.models.tables = a.parse.tables = false;
@@ -179,6 +182,17 @@ int main(int argc, char **argv) try {
     const auto life = engine.lifecycle();
     std::fprintf(stderr, "models loaded in %.0f ms, warm-up %.0f ms; %d page workers\n", life.last_load_ms,
                  life.last_warmup_ms, engine.config().workers);
+    const hp::GpuMemoryPlan &g = life.memory;
+    std::string left;
+    for (const std::string &x : g.left_out) left += (left.empty() ? "; left out: " : ", ") + x;
+    std::fprintf(stderr, "GPU: %s (sm%d), %.0f of %.0f MiB free before loading; models: %s%s\n", g.gpu.c_str(), g.sm,
+                 g.free_mib, g.total_mib, g.profile.c_str(), left.c_str());
+    const hp::ModelLoadTimes &m = life.last_load;
+    std::fprintf(stderr,
+                 "GPU memory (MiB): layout %.0f, det %.0f, rec %.0f, orient %.0f, formula %.0f, tables %.0f, "
+                 "order %.0f, warm-up %.0f\n",
+                 m.layout_mib, m.det_mib, m.rec_mib, m.orient_mib, m.formula_mib, m.tables_mib, m.order_mib,
+                 m.warmup_mib);
   }
 
   std::ofstream out;

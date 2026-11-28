@@ -35,6 +35,8 @@ doesn't already have good text, and no Python on the hot path.
 - **CLI**: `hyperparse doc.pdf --md doc.md --out pages.jsonl`
 - **HTTP server**: `hyperparse_server`, with a queue, streaming (NDJSON), Prometheus metrics,
   health checks and its API docs at `GET /docs`
+- **Web UI**: open the server in a browser (`/` or `/ui`): drop a PDF, watch its pages stream in,
+  read the rendered Markdown (tables, math) or the JSON, copy or download it
 
 Measured on an RTX 4050 Laptop GPU (6 GB):
 
@@ -45,8 +47,11 @@ Measured on an RTX 4050 Laptop GPU (6 GB):
 | Scanned pages | 98 | ~24 pages/s | every page OCR'd |
 | arXiv papers | 100 | ~24.5 pages/s | formula-heavy |
 
-With the models loaded it peaks at about 3.4 GB of GPU memory. They unload after an
-idle timeout and reload on the next request in about 0.6 s. Full numbers:
+With every model loaded it uses about 2.2 GB of GPU memory, which should fit 4 GB cards. When a GPU
+has less free memory than that (a smaller card, or other programs on it), it leaves out the
+formula model and then LayoutNet tables instead of failing, and says so (`--gpu-memory full`
+loads everything regardless). The models unload after an idle timeout and reload on the next
+request in about 0.6 s. Full numbers:
 [Benchmarks](#benchmarks).
 
 ## Benchmarks
@@ -247,7 +252,7 @@ cmake --install build                         # dist/ + symlinks in ~/.local/bin
 
 hyperparse --prepare-models                   # first run: download models, build engines (~12 min)
 hyperparse doc.pdf --md doc.md
-hyperparse_server --port 8080                 # then: curl localhost:8080/docs
+hyperparse_server --port 8080                 # then open http://localhost:8080 (API docs: /docs)
 ```
 
 The models are on Hugging Face at `logxdx/hyperparse-models`, which is private

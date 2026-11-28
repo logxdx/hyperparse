@@ -1,5 +1,7 @@
 #include "engine.h"
 
+#include <cstdio>
+
 #include <algorithm>
 #include <stdexcept>
 
@@ -125,7 +127,15 @@ void Engine::leave(bool exclusive) {
 void Engine::load_locked() {
   if (models_) return;
   const auto t = Clock::now();
-  auto models = std::make_unique<ModelSet>(cfg_.models);  // throws -> stays unloaded
+  // What fits the GPU's free memory now (gpu_memory.h); re-planned on every load from
+  // the requested configuration, so a reload after other programs freed memory gets
+  // the full set again.
+  ModelConfig mc = cfg_.models;
+  GpuMemoryPlan mem = plan_gpu_memory(mc, cfg_.gpu_memory);  // throws -> stays unloaded
+  for (const std::string &m : mem.left_out)
+    std::fprintf(stderr, "hyperparse: left out the %s model to fit %.0f MiB of free GPU memory (%s)\n", m.c_str(),
+                 mem.free_mib, mem.gpu.c_str());
+  auto models = std::make_unique<ModelSet>(mc);  // throws -> stays unloaded
   const auto t_pin = Clock::now();
   pool_->pin();
   const double pin_ms = ms_since(t_pin);
@@ -142,6 +152,7 @@ void Engine::load_locked() {
   loaded_ = true;
   ++life_.loads;
   life_.last_load = models_->load_times();
+  life_.memory = std::move(mem);
   life_.last_pin_ms = pin_ms;
   life_.last_load_ms = ms_since(t);
 }
@@ -177,6 +188,7 @@ void Engine::warmup() {
   models_->warmup();
   std::lock_guard l(state_mu_);
   life_.last_warmup_ms = ms_since(t);
+  life_.last_load.warmup_mib = models_->load_times().warmup_mib;
 }
 
 void Engine::unload() {

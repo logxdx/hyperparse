@@ -28,6 +28,8 @@ constexpr const char *kUsage =
     "  --workers N            page-worker processes (0 = auto)\n"
     "  --concurrent-docs N    documents parsed at once, sharing the GPU pipeline (8)\n"
     "  --assembly-threads N   threads assembling pages: LayoutNet, OrderNet, Markdown (3)\n"
+    "  --gpu-memory M         auto: leave out the formula model, then LayoutNet, when the\n"
+    "                         GPU's free memory is short at load (default); full: load all\n"
     "  --det-side N           text-det max side (1280)\n"
     "  --rec budget|bucket    recognizer batching (budget)\n"
     "  --no-ocr               don't load det/rec (text layer + layout only)\n"
@@ -54,7 +56,7 @@ std::string env_name(const std::string &flag) {
 const std::vector<std::string> kValueFlags = {
     "--host",       "--port",     "--io-threads", "--max-queue", "--queue-timeout-ms", "--max-body-mb", "--max-pages",
     "--shutdown-grace", "--idle-unload", "--models", "--workers",  "--det-side",         "--rec",
-    "--concurrent-docs", "--assembly-threads"};
+    "--concurrent-docs", "--assembly-threads", "--gpu-memory"};
 const std::vector<std::string> kSwitches = {"--no-warmup", "--no-ocr", "--no-formula", "--no-tables", "--no-ordernet"};
 
 }  // namespace
@@ -93,6 +95,7 @@ ServerConfig parse_server_config(int argc, char **argv) {
     else if (k == "--workers") c.engine.workers = to_int(k, next());
     else if (k == "--concurrent-docs") c.engine.concurrent_documents = std::max(1, to_int(k, next()));
     else if (k == "--assembly-threads") c.engine.assembly_threads = std::max(1, to_int(k, next()));
+    else if (k == "--gpu-memory") c.engine.gpu_memory = parse_gpu_memory_mode(next());
     else if (k == "--det-side") c.engine.models.det_max_side = to_int(k, next());
     else if (k == "--no-ocr") c.engine.models.ocr = false;
     else if (k == "--no-formula") c.engine.models.formula = false;

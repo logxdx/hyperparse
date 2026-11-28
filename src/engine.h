@@ -65,6 +65,7 @@
 #include <span>
 #include <thread>
 
+#include "gpu_memory.h"
 #include "model_set.h"
 #include "parse_types.h"
 
@@ -88,6 +89,9 @@ struct EngineConfig {
   std::chrono::milliseconds page_timeout{120000};
   // Unload the models after this long without activity. 0 = never.
   std::chrono::milliseconds idle_unload{0};
+  // kAuto: leave out the formula model, then LayoutNet, when the GPU's free memory
+  // is short at load time (gpu_memory.h). kFull: load what `models` asks for.
+  GpuMemoryMode gpu_memory = GpuMemoryMode::kAuto;
 };
 
 struct LifecycleStats {
@@ -101,6 +105,8 @@ struct LifecycleStats {
   double last_unload_models_ms = 0;
   double last_unload_unpin_ms = 0;
   double last_unload_ms = 0;  // total
+  // Last load: the device, its free memory, and the models left out to fit it.
+  GpuMemoryPlan memory;
 };
 
 class Engine {
