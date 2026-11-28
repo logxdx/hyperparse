@@ -62,8 +62,10 @@ struct PageResult {
   std::string error;  // set when !ok: render failure, worker crash or page timeout
 
   int width = 0, height = 0;  // rendered page px; every coordinate below is in these
-  int rotation = 0;           // scans: degrees the content was turned clockwise (orient.h); parsed upright,
-                              // coordinates mapped back to the page as rendered
+  int rotation = 0;           // degrees the content was turned clockwise as displayed: scans by the
+                              // orientation model (orient.h), text-layer pages by their text direction
+                              // (upright_turn); parsed upright, coordinates mapped back to the
+                              // page as displayed
   float dpi = 0;
   int route = kNative;        // RouteKind
   unsigned route_reasons = 0; // Reason bits; reasons_str() for text

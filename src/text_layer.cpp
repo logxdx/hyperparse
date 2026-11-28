@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <cwctype>
@@ -423,6 +424,28 @@ void assign_styles(PageText &pt, const std::vector<int> &flags, const std::vecto
 
 }  // namespace
 
+int upright_turn(const PageText &pt) {
+  const double total = pt.dir[0] + pt.dir[1] + pt.dir[2] + pt.dir[3];
+  int q = 0;
+  for (int k = 1; k < 4; ++k)
+    if (pt.dir[k] > pt.dir[q]) q = k;
+  if (std::getenv("HP_DEBUG_TURN"))
+    std::fprintf(stderr, "turn: right %.0f down %.0f left %.0f up %.0f\n", pt.dir[0], pt.dir[1], pt.dir[2], pt.dir[3]);
+  // A scan's own pixels decide its orientation (orient.h): drawn text on a full-page image is
+  // typically a margin line (a "downloaded from" stamp), not the page. Otherwise at least four
+  // inches of text, mostly in one turned direction.
+  if (pt.full_page_image) return 0;
+  return q == 0 || total < 288 || pt.dir[q] < 0.6 * total ? 0 : q * 90;
+}
+
+void turn_page(void *doc, int page_index, int turn_cw) {
+  if (turn_cw % 360 == 0) return;
+  FPDF_PAGE page = FPDF_LoadPage(static_cast<FPDF_DOCUMENT>(doc), page_index);
+  if (!page) return;
+  FPDFPage_SetRotation(page, (FPDFPage_GetRotation(page) - turn_cw / 90 + 4) % 4);
+  FPDF_ClosePage(page);
+}
+
 PageText extract_page_text(void *doc, int page_index) {
   PageText pt;
   FPDF_PAGE page = FPDF_LoadPage(static_cast<FPDF_DOCUMENT>(doc), page_index);
@@ -565,6 +588,8 @@ PageText extract_page_text(void *doc, int page_index) {
     next_band = false;
   };
 
+  bool dir_have = false;
+  float dir_cx = 0, dir_cy = 0, dir_sz = 0;
   for (int i = 0; i < n; ++i) {
     if (!consumed.empty() && consumed[static_cast<size_t>(i)]) {
       flush();
@@ -623,6 +648,16 @@ PageText extract_page_text(void *doc, int page_index) {
     l = lr.left; r = lr.right; bo = lr.bottom; t = lr.top;
     const RectF b = vp.rect(l, bo, r, t);
     if (b.h() < 0.5f) continue;
+    // Reading direction as displayed: the step from one drawn glyph to the next (upright_turn).
+    if (!inv) {
+      const float cx = 0.5f * (b.x0 + b.x1), cy = 0.5f * (b.y0 + b.y1), sz = std::max(b.w(), b.h());
+      if (dir_have) {
+        const float dx = cx - dir_cx, dy = cy - dir_cy, dist = std::hypot(dx, dy);
+        if (dist > 0.2f * sz && dist < 2.5f * std::max(sz, dir_sz))  // neighbours, not a line break
+          pt.dir[std::fabs(dx) >= std::fabs(dy) ? (dx > 0 ? 0 : 2) : (dy > 0 ? 1 : 3)] += dist;
+      }
+      dir_have = true, dir_cx = cx, dir_cy = cy, dir_sz = sz;
+    }
     if (!cur32.empty() && !pt.lie_spans.empty() && crosses_span(last, b)) flush();
     // Effective size (font size x text-matrix scale) and the glyph's ink bottom, for the script
     // split below (liteparse extract.rs size_break).

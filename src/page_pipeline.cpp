@@ -684,7 +684,12 @@ class PagePipeline::Impl {
     // reads it; an assembly thread maps the page's coordinates back. Only pages read wholly from
     // pixels: no text-layer item or box (page coordinates of the unturned page) takes part.
     job.work.w0 = d.w, job.work.h0 = d.h;
-    if (m_.has_orient() && job.rt.kind == kFullOcr && job.rt.rec_boxes.empty() &&
+    // A page whose text layer ran sideways or upside down was rendered upright by its worker
+    // (upright_turn, text_layer.h): map back to the page as displayed, whose size is the turned one's.
+    if (d.turn) {
+      job.work.rot = d.turn;
+      if (d.turn != 180) std::swap(job.work.w0, job.work.h0);
+    } else if (m_.has_orient() && job.rt.kind == kFullOcr && job.rt.rec_boxes.empty() &&
         std::none_of(job.pt.items.begin(), job.pt.items.end(), [](const TextItem &it) { return !it.dropped; })) {
       // On the lane stream: the OCR stream may still hold the previous page's rec.
       const OrientResult o = m_.orient().classify(pool_.pixels(d.slot), d.w, d.h, lane.stream);
@@ -978,6 +983,7 @@ class PagePipeline::Impl {
         const float W0 = static_cast<float>(w.w0), H0 = static_cast<float>(w.h0);
         for (LayoutBox &b : r.layout) box_to_original(b.x0, b.y0, b.x1, b.y1, w.rot, W0, H0);
         for (PageLine &l : r.lines) box_to_original(l.x0, l.y0, l.x1, l.y1, w.rot, W0, H0);
+        for (RectF &q : r.ocr_regions) box_to_original(q.x0, q.y0, q.x1, q.y1, w.rot, W0, H0);
         r.width = w.w0, r.height = w.h0, r.rotation = w.rot;
       }
     }

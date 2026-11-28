@@ -76,6 +76,9 @@ class RenderPool {
     uint32_t meta_len;
     float dpi, text_ms, render_ms;
     uint32_t units_off = 0;  // tables: LayoutNet units start here in the meta (0 = none)
+    // Degrees the page's text was turned clockwise as displayed; the text layer, units and
+    // pixels are of the page turned upright (upright_turn in text_layer.h).
+    int32_t turn = 0;
   };
 
   // A published document: what a job needs to find it.

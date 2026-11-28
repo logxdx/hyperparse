@@ -56,6 +56,9 @@ struct PageText {
   // (Word math). pdfium collapses such a run into ONE space char, so the text is
   // unrecoverable from the text layer; the span is read from pixels instead.
   std::vector<RectF> lie_spans;
+  // Reading direction of the drawn (not invisible) text as displayed: summed steps between
+  // neighbouring glyphs going right, down, left, up (upright_turn). Not serialised.
+  float dir[4] = {0, 0, 0, 0};
 };
 
 enum RouteKind : int { kNative = 0, kPartial = 1, kFullOcr = 2 };
@@ -77,6 +80,19 @@ struct Route {
 
 PageText extract_page_text(void *fpdf_document, int page_index);
 Route route_page(PageText &pt);  // marks items dropped
+
+// Pages whose text runs sideways or upside down as displayed (a /Rotate on upright
+// content, or content drawn turned, e.g. a landscape table on a portrait page) are
+// parsed upright. upright_turn() reads the direction from PageText::dir: how far the
+// text is turned clockwise as displayed (0, 90, 180, 270), 0 unless at least four inches
+// of drawn text run mostly (60%) one turned way and the page is not a full-page scan
+// (scans are turned by their pixels, orient.h). turn_page() then sets the page's
+// rotation in the in-memory document so that every later FPDF_LoadPage of it (text
+// layer, LayoutNet units, raster) sees the page upright; box_to_original (orient.h)
+// maps upright coordinates back to the page as displayed.
+int upright_turn(const PageText &pt);
+void turn_page(void *fpdf_document, int page_index, int turn_cw);
+
 std::string reasons_str(unsigned reasons);
 
 // liteparse overlaps_existing_text: any intersection with `tol` pt slack.
