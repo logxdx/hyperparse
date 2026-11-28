@@ -22,6 +22,8 @@ namespace hp {
 
 class TextDet {
  public:
+  // The det plan's largest input side (engine_build.cpp); load() clamps max_side to it.
+  static constexpr int kPlanMaxSide = 1600;
   bool load(const std::string &plan_path, int max_side = 1280,
             const hp::core::detection::DbParams &db = hp::core::detection::kDbDefaults);
   [[nodiscard]] int max_side() const { return max_side_; }

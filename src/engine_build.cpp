@@ -22,6 +22,7 @@
 #include <cuda_runtime.h>
 
 #include "rec_profiles.h"
+#include "text_det.h"
 
 namespace hp {
 namespace fs = std::filesystem;
@@ -231,7 +232,7 @@ std::vector<PlanSpec> make_specs() {
   // PP-OCR det: batch 1 (text_det.cpp only runs one page or packed canvas at a time), dynamic up to
   // 1600 (multi_resize emits <= 1280 by default; 1600 leaves room). Batch 2 doubled the arena.
   s.push_back({"det_small_fp16.onnx", "det_small_fp16.plan", ModelGroup::kOcr,
-               {{{"x", {1, 3, 32, 32}, {1, 3, 1280, 992}, {1, 3, 1600, 1600}}}}});
+               {{{"x", {1, 3, 32, 32}, {1, 3, 1280, 992}, {1, 3, TextDet::kPlanMaxSide, TextDet::kPlanMaxSide}}}}});
   // Column-budget rec (rec_batcher.h): logits output, one profile per width band (rec_profiles.h),
   // each at most 8192 columns, so the context's arena is sized for 8k columns, not 32 x 4000.
   PlanSpec rec{"rec_small_fp16.onnx", kRecLogitsPlan, ModelGroup::kOcr, {}};

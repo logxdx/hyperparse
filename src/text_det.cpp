@@ -1,5 +1,7 @@
 #include "text_det.h"
 
+#include <cstdio>
+
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -46,6 +48,11 @@ void order_quad(float xs[4], float ys[4]) {
 
 bool TextDet::load(const std::string &plan_path, int max_side,
                    const hp::core::detection::DbParams &db) {
+  if (max_side > kPlanMaxSide) {
+    std::fprintf(stderr, "hyperparse: --det-side %d is above the detector engine's %d px; using %d\n", max_side,
+                 kPlanMaxSide, kPlanMaxSide);
+    max_side = kPlanMaxSide;
+  }
   max_side_ = max_side;
   db_ = db;
   engine_ = std::make_unique<hp::core::engine::TrtEngine>(plan_path);

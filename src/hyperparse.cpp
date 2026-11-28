@@ -36,7 +36,7 @@ constexpr const char *kUsage =
     "  --ocr auto|all|none    auto: keep a usable text layer, OCR the rest (default)\n"
     "                         all: OCR every page; none: text layer + layout only\n"
     "  --dpi N                render DPI for pages that need OCR (150)\n"
-    "  --det-side N           text-detection input, longest side in pixels (1280)\n"
+    "  --det-side N           text-detection input, longest side in pixels (1280, max 1600)\n"
     "  --no-formula           skip formula recognition\n"
     "  --no-tables            table cells from geometry instead of the LayoutNet model\n"
     "  --tables-dpi N         text-only pages with tables render at N DPI for LayoutNet (150)\n"

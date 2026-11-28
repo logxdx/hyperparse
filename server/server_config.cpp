@@ -30,7 +30,7 @@ constexpr const char *kUsage =
     "  --assembly-threads N   threads assembling pages: LayoutNet, OrderNet, Markdown (3)\n"
     "  --gpu-memory M         auto: leave out the formula model, then LayoutNet, when the\n"
     "                         GPU's free memory is short at load (default); full: load all\n"
-    "  --det-side N           text-det max side (1280)\n"
+    "  --det-side N           text-det max side (1280, max 1600)\n"
     "  --rec budget|bucket    recognizer batching (budget)\n"
     "  --no-ocr               don't load det/rec (text layer + layout only)\n"
     "  --no-formula           don't load the formula model\n"
