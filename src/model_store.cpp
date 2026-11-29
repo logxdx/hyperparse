@@ -345,7 +345,16 @@ fs::path download_snapshot(const fs::path &repo, const std::string &rev) {
   const fs::path snap = repo / "snapshots" / sha;
   std::fprintf(stderr, "downloading %s@%.12s into %s\n", kModelRepo, sha.c_str(), repo.c_str());
   json manifest;
+  // What hp uses: the files manifest.json lists, plus the top-level notes (licenses, README).
+  // Anything else in the repo (fp32/: the FP32 sources of converted models) stays on the Hub.
+  auto wanted = [&](const std::string &f) {
+    if (f == "manifest.json" || !manifest.is_object()) return true;
+    for (const json &e : manifest["files"])
+      if (e.at("path") == f) return true;
+    return f.find('/') == std::string::npos && !f.ends_with(".onnx");
+  };
   for (const std::string &f : files) {
+    if (!wanted(f)) continue;
     const fs::path link = snap / f;
     if (!fs::exists(link)) {
       const std::string url = hub + "/" + kModelRepo + "/resolve/" + sha + "/" + f;

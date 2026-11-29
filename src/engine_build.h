@@ -54,16 +54,17 @@ struct PlanSpec {
 // PP-OCRv6 text detection + recognition come in three tiers (tiny 0.4M + 1.1M parameters, small
 // 2.5M + 5.3M, medium ~15M + 19M), chosen separately for the detector and the recognizer (ModelConfig::det_tier / rec_tier,
 // --det-model / --rec-model, --ocr-model for both). ONNX in the
-// model repo: det_<t>.onnx, rec_<t>.onnx (small keeps its first names, det_small_fp16.onnx /
-// rec_small_fp16.onnx); dictionary keys_<t>.txt (medium shares small's 18,708 characters, tiny has
+// model repo: det_<t>_fp16.onnx, rec_<t>_fp16.onnx (ModelOpt autocast FP16 with FP32 I/O: TensorRT
+// 11 networks are strongly typed, so an FP32 ONNX would build an FP32 engine, 1.4-2x slower; the
+// FP32 sources of tiny and medium are in the repo's fp32/, not downloaded); dictionary keys_<t>.txt (medium shares small's 18,708 characters, tiny has
 // its own 6,904). Plans: det_<t>_fp16.plan; rec_<t>_logits_fp16.plan for the default column-budget
 // recogniser, rec_<t>_fp16.plan (softmax, fixed CUDA-graph profiles) for --rec bucket.
 inline const std::vector<std::string> &ocr_tiers() {
   static const std::vector<std::string> t = {"tiny", "small", "medium"};
   return t;
 }
-inline std::string det_onnx(const std::string &t) { return t == "small" ? "det_small_fp16.onnx" : "det_" + t + ".onnx"; }
-inline std::string rec_onnx(const std::string &t) { return t == "small" ? "rec_small_fp16.onnx" : "rec_" + t + ".onnx"; }
+inline std::string det_onnx(const std::string &t) { return "det_" + t + "_fp16.onnx"; }
+inline std::string rec_onnx(const std::string &t) { return "rec_" + t + "_fp16.onnx"; }
 inline std::string det_plan(const std::string &t) { return "det_" + t + "_fp16.plan"; }
 inline std::string rec_logits_plan(const std::string &t) { return "rec_" + t + "_logits_fp16.plan"; }
 inline std::string rec_probs_plan(const std::string &t) { return "rec_" + t + "_fp16.plan"; }

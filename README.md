@@ -49,12 +49,16 @@ Measured on an RTX 4050 Laptop GPU (6 GB):
 
 | Set | Pages | Throughput | Notes |
 |---|---|---|---|
-| Server, 300 one-page documents, 8 in flight | 300 | ~64 pages/s | p50 latency ~124 ms |
-| Mixed documents (ParseBench-1 sample, one PDF) | 302 | 62–66 pages/s | born-digital and scanned pages |
-| Scanned pages | 98 | ~24 pages/s | every page OCR'd |
-| arXiv papers | 100 | ~24.5 pages/s | formula-heavy |
+| Server, 300 one-page documents, 8 in flight | 300 | ~94 pages/s | |
+| Mixed documents (ParseBench-1 sample, one PDF) | 302 | ~97 pages/s | born-digital and scanned pages |
+| Scanned pages | 98 | ~45 pages/s | every page OCR'd |
+| arXiv papers | 100 | ~26 pages/s | formula-heavy |
 
-With every model loaded it uses about 2.2 GB of GPU memory, which should fit 4 GB cards. When a GPU
+With the default PP-OCRv6 tiny OCR models; see [OCR model tiers](#ocr-model-tiers) for small
+and medium.
+
+With every model loaded it uses about 2.2 GB of GPU memory (peak, measured), which should fit
+4 GB cards. When a GPU
 has less free memory than that (a smaller card, or other programs on it), it leaves out the
 formula model and then LayoutNet tables instead of failing, and says so (`--gpu-memory full`
 loads everything regardless). The models unload after an idle timeout and reload on the next
@@ -159,21 +163,28 @@ BHL: character error rate on 19th-century scans):
 | Recognizer tiny / small / medium | 0.859 / 0.895 / 0.905 | 0.054 / 0.048 / 0.048 | 75.9 / 77.0 / – | 64.5 / 65.9 / – |
 | Both tiny (default) | 0.854 | 0.056 | 75.9 | 64.0 |
 
+Speed on the 98 scanned pages (both components of one size, FP16 engines): tiny ~45 pages/s,
+small ~20, medium ~7. GPU memory: detector 196 / 312 / 534 MiB, recognizer 340 / 1,042 /
+1,230 MiB.
+
 Tiny is the default because OCR is the slowest stage on scans and tiny's recognizer costs
 about a point of OmniParseBench; small's recognizer is the better trade where text accuracy
-matters most (`--rec-model small`), medium's mostly for hard print.
+matters most (`--rec-model small`), medium's mostly for hard print. All three run as FP16
+(ModelOpt autocast of PaddleOCR's FP32 exports, which score the same: TensorRT 11 builds an
+FP32 ONNX as an FP32 engine, 1.4–2x slower).
 
 ### Throughput
 
-After the GPU optimization pass (November 2026), against the build before it, same machine:
+Two optimization passes (November 2026), same machine. "Before" is the build before the first;
+"Pass 1" the GPU optimization pass (PP-OCRv6 small at 1280 px); "Now" adds the second pass and
+the FP16 PP-OCRv6 tiny default:
 
-| Set | Pages | Before | **Now** |
-|---|---|---|---|
-| Server, 300 one-page documents, 8 in flight | 300 | 20.0 pages/s (p50 333 ms) | **~64** (p50 ~124 ms) |
-| Mixed documents (ParseBench-1 sample, one PDF) | 302 | 44.2 | **62–66** |
-| Scanned pages | 98 | 16.4 | **~24** |
-| arXiv papers (formula-heavy) | 100 | 10.3 | **~24.5** |
-| Benchmark harnesses (olmOCR-bench, OmniParseBench, BHL) | – | 9–10 | **18–20** |
+| Set | Pages | Before | Pass 1 | **Now** |
+|---|---|---|---|---|
+| Server, 300 one-page documents, 8 in flight | 300 | 20.0 pages/s | ~64 | **~94** |
+| Mixed documents (ParseBench-1 sample, one PDF) | 302 | 44.2 | 62–66 | **~97** |
+| Scanned pages | 98 | 16.4 | ~24 | **~45** |
+| arXiv papers (formula-heavy) | 100 | 10.3 | ~24.5 | **~26** |
 
 What did it:
 - **Text detection post-processing:** warp-aggregated atomics, 5.7 → 0.25 ms per page. Detection and
@@ -186,6 +197,16 @@ What did it:
 - **Threads and streams:** formulas on their own thread, 3 assembly threads, high-priority page
   streams. Server tail latency on mixed loads dropped from p99 13–15 s to 0.5–0.7 s.
 
+Second pass:
+- **PP-OCRv6 tiny in FP16 by default:** OCR per scanned page ~24 → ~17 ms; GPU memory 1.1 GB less
+  than small.
+- **Formula decoder:** its key-value cache and logits cross the graph boundary in FP16 (the same
+  values, half the bytes, no cast kernels): arXiv 24.5 → 26.4 pages/s, identical formulas.
+- **Preprocessing on the GPU:** page orientation input and turning (0.5 + 2.9 ms → 0.2 ms per
+  turned scan), LayoutNet's pair rule features and image canvas (6.4 → 0.03 ms at 256 units,
+  134 → 0.4 ms at 1,200), OrderNet on its own stream and its block clustering done once per page.
+  Same outputs throughout (`tests/step34_bench.cu` times each move).
+
 The GPU is 95–100% busy during parses. Accuracy is unchanged or better (table above).
 
 Per-page costs on these runs (the stages overlap: workers, GPU thread and assembly thread run
@@ -196,7 +217,7 @@ concurrently):
 | Text layer + routing | page workers | 0.5–8 ms per page |
 | Render | page workers | 14–30 ms per page (80–90 ms for ~2000 px images) |
 | Layout (D-FINE) | GPU | ~6.5 ms per page |
-| OCR (det + rec) | GPU | ~35 ms per scanned page (det ~7.5, rec ~27) |
+| OCR (det + rec), tiny | GPU | ~17 ms per scanned page (det ~8.5, rec ~8.8) |
 | Formulas | formula thread | batches of up to 8, across pages |
 | LayoutNet (features + net + decode) | assembly thread | 8–24 ms per page with a table |
 | OrderNet (features + net + decode + Markdown) | assembly thread | 0.9–3.2 ms per page |
@@ -278,8 +299,9 @@ hyperparse doc.pdf --md doc.md
 hyperparse_server --port 8080                 # then open http://localhost:8080 (API docs: /docs)
 ```
 
-The models are on Hugging Face at `logxdx/hyperparse-models`, which is private
-for now. Its `tablenet.onnx` is OCRia-nano-1's LayoutNet, mirrored unmodified with its license.
+The models are on Hugging Face at `logxdx/hyperparse-models` (hp downloads only the files its
+`manifest.json` lists). Its `tablenet.onnx` is OCRia-nano-1's LayoutNet, mirrored unmodified with
+its license.
 
 ## Layout
 
