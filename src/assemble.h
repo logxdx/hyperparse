@@ -73,8 +73,9 @@ std::vector<PageLine> merge_into_lines(const std::vector<PageLine> &items, const
 // `lines` are the merged lines.
 // `model_tables`: LayoutNet's tables; each goes to the Table region it overlaps most (at least
 // half of the smaller box). A Table region without one falls back to table_grid.
-// An extracted image region (ParseOptions::extract) shown in the Markdown as ![kind](target), where
-// it stands in the reading order; the lines inside it leave the prose.
+// An extracted region (ParseOptions::extract) linked in the Markdown as ![kind](target): an image
+// class where it stands in the reading order (the lines inside it leave the prose), a table right
+// before its parsed table.
 struct ImageLink {
   int layout_index = -1;
   std::string target;  // link target: prefix + file name

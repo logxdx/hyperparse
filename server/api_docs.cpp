@@ -80,7 +80,8 @@ std::string api_docs(const ServerConfig &cfg, const std::string &base) {
        "                          structures, stamps), tables, formulas, all, or class names\n"
        "                          (code-block, title, ...), comma-separated. Each page gets\n"
        "                          \"images\": [{\"kind\", \"bbox\", \"w\", \"h\", \"file\", \"png_base64\"}];\n"
-       "                          pictures appear in the Markdown as ![picture](<file>)\n"
+       "                          pictures appear in the Markdown as ![picture](<file>), tables as\n"
+       "                          ![table](<file>) before their table\n"
        "                          (format=markdown: inline data: URIs)\n"
        "  Unknown or invalid parameters are rejected with 400.\n\n";
   d += "  POST /parse answers {\"pages\": [...], \"stats\": {...}}, pages in page order:\n"

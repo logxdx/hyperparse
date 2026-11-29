@@ -5,9 +5,9 @@
 // Groups: "images" = Picture (photos, charts, diagrams), Chemical Structure and Stamp, the regions
 // hp has no text form for; "tables" = Table; "formulas" = Formula; "all" = the three groups. Any
 // D-FINE class name works too ("code-block", "title", ...): its crop is saved, its text stays text.
-// In the Markdown only the image classes become ![...](file) links, where they stand in the reading
-// order (their inside text then leaves the prose); a table or formula keeps its HTML / LaTeX and its
-// crop is listed with the page's images.
+// In the Markdown the image classes become ![...](file) links where they stand in the reading order
+// (their inside text then leaves the prose); a table gets its ![table](file) link right before its
+// parsed table; a formula keeps its LaTeX, its crop listed with the page's images.
 
 #include <cstdint>
 #include <string>

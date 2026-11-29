@@ -308,6 +308,14 @@ std::string render_markdown(const pipeline::OcrPipelineResult &res,
 
     // Structure-first dispatch (these own their payload, not gathered text).
     if (label == "table") {
+      // An image of the table from the caller (hp: --extract tables) goes before it.
+      if (resolver) {
+        MarkdownAsset a;
+        a.layout_index = li;
+        a.kind = label;
+        a.box = cell.box;
+        if (const std::string src = resolver(a); !src.empty()) parts.push_back("![table](" + src + ")");
+      }
       // Recognized HTML when the table backend ran; otherwise (backend off, e.g.
       // geometric PDF mode) fall back to the region's raw text so the table's
       // content is not silently dropped — it just lacks grid structure.
@@ -386,9 +394,9 @@ std::string render_markdown(const pipeline::OcrPipelineResult &res,
       a.rel_path = (opts.assets_dir.empty() ? std::string{}
                                             : opts.assets_dir + "/") +
                    "block" + std::to_string(bid) + ".png";
-      const std::string caption = gather(li);
       const std::string src = resolver ? resolver(a) : a.rel_path;
       if (src.empty()) continue;  // the caller has no image for it (hp: not extracted)
+      const std::string caption = a.alt.empty() ? gather(li) : a.alt;
       parts.push_back("![" + escape_md_link_text(caption) + "](" + src + ")");
       if (assets_out) assets_out->push_back(std::move(a));
       continue;

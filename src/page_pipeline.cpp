@@ -1044,7 +1044,8 @@ class PagePipeline::Impl {
           ExtractedImage im{li, b.cls, b.x0, b.y0, b.x1, b.y1, cw, ch, {}, {}};
           im.name = "p" + std::to_string(r.page + 1) + "-" + extract_kind(b.cls) + "-" + std::to_string(++n_kind[b.cls]) + ".png";
           im.png = encode_png_bgr(w.ext_px[k].data(), cw, ch, static_cast<size_t>(cw) * 3);
-          if (is_image_class(b.cls)) links.push_back({li, d.extract_prefix + im.name, extract_kind(b.cls)});
+          if (is_image_class(b.cls) || kDfineLabels[b.cls] == "Table")
+            links.push_back({li, d.extract_prefix + im.name, extract_kind(b.cls)});
           r.images.push_back(std::move(im));
         }
         w.ext_px.clear();

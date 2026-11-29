@@ -36,6 +36,8 @@ struct MarkdownAsset {
   std::string    kind;              // "image" | "chart" | "figure" | ...
   hp::core::Box box{};             // crop rect in original-page pixels
   std::string    rel_path;          // link target, e.g. "assets/block12.png"
+  // Alt text the resolver may set (hp: the class, "picture"); empty = the region's own text.
+  mutable std::string alt;
 };
 
 struct MarkdownOptions {

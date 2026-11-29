@@ -32,6 +32,7 @@ struct PageOrder {
 PageOrder order_page(OrderNet &net, cudaStream_t stream, int w, int h, const std::vector<LayoutBox> &layout,
                      const std::vector<PageLine> &lines, const std::vector<PageFormula> &formulas,
                      const std::vector<PageTable> &tables,
-                     const std::vector<std::pair<int, std::string>> &images = {});  // layout index, Markdown
+                     const std::vector<std::pair<int, std::string>> &images = {},  // layout index, Markdown
+                     const std::vector<std::pair<int, std::string>> &table_links = {});  // put before the table
 
 }  // namespace hp::on

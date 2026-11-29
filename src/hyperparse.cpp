@@ -47,7 +47,7 @@ constexpr const char *kUsage =
     "  --extract LIST         save layout regions as PNG: images (pictures, charts, chemical\n"
     "                         structures, stamps), tables, formulas, all, or class names\n"
     "                         (code-block, title, ...); comma-separated. Images are linked in\n"
-    "                         the Markdown where they stand; tables / formulas keep their text\n"
+    "                         the Markdown where they stand, tables just before their table\n"
     "  --extract-dir DIR      where the PNGs go (default: <md or out or pdf name>_images/)\n"
     "  --tables-precision P   LayoutNet engine: fp16 (default) | int8\n"
     "  --order-precision P    OrderNet engine: fp16 (default) | int8\n"

@@ -267,10 +267,11 @@ AssembledPage assemble_page(int page_index, int w, int h, const std::vector<Layo
   // OrderNet: reading order and blocks over the page's lines (ordernet/page.h). Without it, or on a
   // page it cannot take (under 2 or over 2048 lines), XY-cut over the regions and the region renderer.
   if (ordernet) {
-    std::vector<std::pair<int, std::string>> image_md;
-    for (const ImageLink &l : images) image_md.push_back({l.layout_index, "![" + l.kind + "](" + l.target + ")"});
+    std::vector<std::pair<int, std::string>> image_md, table_md;
+    for (const ImageLink &l : images)
+      (l.kind == "table" ? table_md : image_md).push_back({l.layout_index, "![" + l.kind + "](" + l.target + ")"});
     on::PageOrder po = on::order_page(*ordernet, static_cast<cudaStream_t>(stream), w, h, layout_in, lines, formulas,
-                                      page.tables, image_md);
+                                      page.tables, image_md, table_md);
     if (po.ok) {
       page.markdown = std::move(po.markdown);
       page.order = std::move(po.order);
@@ -287,7 +288,10 @@ AssembledPage assemble_page(int page_index, int w, int h, const std::vector<Layo
   page.markdown = hp::core::markdown::render_markdown(res, mo, nullptr, [&](const hp::core::markdown::MarkdownAsset &a) {
     const int src = a.layout_index >= 0 && a.layout_index < static_cast<int>(new_to_src.size()) ? new_to_src[a.layout_index] : -1;
     for (const ImageLink &l : images)
-      if (l.layout_index == src) return l.target;
+      if (l.layout_index == src) {
+        a.alt = l.kind;
+        return l.target;
+      }
     return std::string();
   });
   merge_adjacent_emphasis(page.markdown);

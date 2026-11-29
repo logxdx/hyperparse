@@ -74,7 +74,8 @@ void sort_geometric(std::vector<int> &idx, const std::vector<PageLine> &lines) {
 
 PageOrder order_page(OrderNet &net, cudaStream_t stream, int w, int h, const std::vector<LayoutBox> &layout,
                      const std::vector<PageLine> &lines, const std::vector<PageFormula> &formulas,
-                     const std::vector<PageTable> &tables, const std::vector<std::pair<int, std::string>> &images) {
+                     const std::vector<PageTable> &tables, const std::vector<std::pair<int, std::string>> &images,
+                     const std::vector<std::pair<int, std::string>> &table_links) {
   PageOrder out;
   const int n_lines = static_cast<int>(lines.size());
   // What each page line becomes: kept (its index in `in`), furniture, or part of a region.
@@ -123,7 +124,9 @@ PageOrder order_page(OrderNet &net, cudaStream_t stream, int w, int h, const std
     if (t.layout_index < 0 || t.layout_index >= static_cast<int>(layout.size())) continue;
     const LayoutBox &r = layout[t.layout_index];
     std::vector<int> m = take_region(r);
-    const std::string &payload = t.html.empty() ? t.markdown : t.html;
+    std::string payload = t.html.empty() ? t.markdown : t.html;
+    for (const auto &[li, md] : table_links)
+      if (li == t.layout_index) payload = md + "\n\n" + payload;  // the extracted crop, then the table
     // A line of the region the table does not contain (LayoutNet left out a header row, or put
     // together only part of the box) stays a page line instead of being lost with the region:
     // under half of its words appear in the table.
@@ -138,6 +141,16 @@ PageOrder order_page(OrderNet &net, cudaStream_t stream, int w, int h, const std
       return true;
     });
     regions.push_back({{{r.x0, r.y0, r.x1, r.y1}, "TBLHOLD" + std::to_string(k) + "X"}, std::move(m), payload, true});
+  }
+  // An extracted table region with no parsed table: its link stands where the region is, its lines
+  // stay text.
+  for (size_t k = 0; k < table_links.size(); ++k) {
+    const auto &[li, md] = table_links[k];
+    if (li < 0 || li >= static_cast<int>(layout.size()) ||
+        std::any_of(tables.begin(), tables.end(), [&](const PageTable &t) { return t.layout_index == li; }))
+      continue;
+    const LayoutBox &r = layout[li];
+    regions.push_back({{{r.x0, r.y0, r.x1, r.y1}, "TLNKHOLD" + std::to_string(k) + "X"}, {}, md, true});
   }
   // Extracted images: a region of their own, the link in place of their inside text.
   for (size_t k = 0; k < images.size(); ++k) {
