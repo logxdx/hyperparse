@@ -22,7 +22,14 @@ doesn't already have good text, and no Python on the hot path.
 - **Precision**: LayoutNet and OrderNet run as FP16 TensorRT engines (`--tables-precision` /
   `--order-precision int8` for INT8); see `tools/quant`
 - **Text**: the PDF's own text layer when it is usable, OCR where it isn't (per page or per region);
-  scans turned sideways or upside down are turned upright first (PP-LCNet page orientation)
+  scans turned sideways or upside down are turned upright first (PP-LCNet page orientation), and
+  so are text-layer pages whose text runs sideways (a landscape table on a portrait page)
+- **OCR models**: PP-OCRv6 tiny (default), small or medium, chosen separately for detection and
+  recognition (`--det-model`, `--rec-model`, `--ocr-model` for both, or the web UI's OCR models
+  card, which switches a running server between documents); see [OCR model tiers](#ocr-model-tiers)
+- **Skip what you don't need**: `--ocr none` (layout and the text layer only), `--no-formula`,
+  `--no-tables`, `--no-ordernet`; per request on the server: `ocr=auto|all|none`, `formulas=0|1`,
+  `tables=0|1`, `order=0|1`
 - **Inline styles**: bold, italic, code, strikethrough, underline and super- / subscripts from the
   text layer, as Markdown
 - **Formulas**: display formulas as LaTeX; inline math in TeX-made PDFs as `$...$`, read from the
@@ -140,6 +147,22 @@ How the other candidates compared, per stage, on the same pages:
 | Reading order (Kendall tau) | OrderNet 0.943 | XY-cut 0.876 |
 | Formulas (render match) | PP-FormulaNet-S 45.0% | Indra math models 13.7–16.3% |
 
+### OCR model tiers
+
+PP-OCRv6 comes in three sizes; hp runs each as a TensorRT engine, detection at up to 1600 px.
+Each component against the other at small (IDL: 751 scanned pages, word F1 = recognition,
+BHL: character error rate on 19th-century scans):
+
+| | IDL word F1 | BHL CER | OmniParseBench | olmOCR-bench |
+|---|---|---|---|---|
+| Detector tiny / small / medium | 0.889 / 0.895 / 0.896 | 0.050 / 0.048 / 0.050 | 76.9 / 77.0 / 77.0 | 65.8 / 65.9 / 66.6 |
+| Recognizer tiny / small / medium | 0.859 / 0.895 / 0.905 | 0.054 / 0.048 / 0.048 | 75.9 / 77.0 / – | 64.5 / 65.9 / – |
+| Both tiny (default) | 0.854 | 0.056 | 75.9 | 64.0 |
+
+Tiny is the default because OCR is the slowest stage on scans and tiny's recognizer costs
+about a point of OmniParseBench; small's recognizer is the better trade where text accuracy
+matters most (`--rec-model small`), medium's mostly for hard print.
+
 ### Throughput
 
 After the GPU optimization pass (November 2026), against the build before it, same machine:
@@ -200,7 +223,7 @@ FP16 matches FP32 on the benchmarks above; INT8 LayoutNet is slower and loses 1.
 | **Text layer first** | Most born-digital PDFs already contain correct text. Routing each page (native, partial or full OCR) skips OCR wherever it isn't needed, and that is the biggest speed-up. Routing and glyph recovery are ported from [liteparse](https://github.com/run-llama/liteparse). |
 | **PDFium** ([run-llama's fork](https://github.com/run-llama/pdfium-binaries)) | Robust rendering and text extraction, plus the per-glyph font data that glyph recovery needs. |
 | **D-FINE** (from [SoMark OXR-1.0](https://github.com/SoMarkAI)) | An accurate real-time layout detector: about 14 ms per page at 960² in FP16. |
-| **PP-OCRv6 small, PP-FormulaNet-S** ([PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)) | Small, fast OCR and formula models that fit next to the layout model in 6 GB. |
+| **PP-OCRv6 tiny / small / medium, PP-FormulaNet-S** ([PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)) | Small, fast OCR and formula models that fit next to the layout model in 6 GB; the OCR size is a per-run choice. |
 | **OrderNet** (from [Indra OCR](https://huggingface.co/datalab-to/indra-ocr)) | A 0.73M-parameter reading-order model over text lines: pairwise order, block classes and same-block links, FP16 on TensorRT (~0.4 ms for 256 lines). Against XY-cut: olmOCR-bench 52.3 → 55.6 (order tests 43.5 → 55.7, multi-column 60 → 77, tables 68 → 72.8), OmniDocBench reading-order Kendall tau 0.87 → 0.94–0.95, at 1–3 ms per page on the assembly thread. Its decoding and Markdown are ported from indra_ocr and checked against it (`tests/ordernet_parity_test.cpp`). |
 | **LayoutNet** (from [OCRia-nano-1](https://huggingface.co/llamaindex/OCRia-nano-1)) | A 4.3M-parameter table-structure model over text units and the page image, run on the pages where D-FINE finds a table. Against geometry-only grids: OmniDocBench TEDS 0.480 → 0.643 (135 tables), olmOCR-bench table tests 53.4 → 68.0, at about 25 ms per table page on the assembly thread. Its features and decoder are ported from liteparse and checked against it page by page (`tests/tablenet_parity.cpp`). |
 | **[Drogon](https://github.com/drogonframework/drogon)** | A fast asynchronous C++ HTTP server. |
