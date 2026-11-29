@@ -1,331 +1,435 @@
 # hyperparse
 
-A GPU PDF parser in C++/CUDA. It turns PDFs into layout regions, text lines,
-LaTeX formulas and Markdown, at 24–65 pages per second on a 6 GB laptop GPU (scans and
-formula-heavy papers at the low end, born-digital documents at the high end).
+hyperparse is a PDF parser that runs on an NVIDIA GPU. It turns a PDF into layout regions, text
+lines, tables, LaTeX formulas and Markdown, and it can save pictures and tables as images. It is
+written in C++ and CUDA, runs every model through TensorRT, and parses 26 to 95 pages per second
+on a 6 GB laptop GPU: formula-heavy papers at the low end, born-digital documents at the high end.
 
-## Why
+## Contents
 
-Built for my GPU-poor self, so I can convince myself I have a professional-grade
-document parsing pipeline at home. 😢
+- [Why hyperparse](#why-hyperparse)
+- [Features](#features)
+- [Quick start](#quick-start)
+- [Usage](#usage)
+- [Performance](#performance)
+- [Accuracy](#accuracy)
+- [Design](#design)
+- [Repository layout](#repository-layout)
+- [Acknowledgements and licenses](#acknowledgements-and-licenses)
 
-Hosted document-parsing APIs are pricey, and the open-source pipelines usually
-assume a big GPU and a Python stack. hyperparse is what's left once you
-squeeze that onto one consumer GPU: TensorRT everywhere, OCR only where the PDF
-doesn't already have good text, and no Python on the hot path.
+## Why hyperparse
 
-## What you get
+Hosted document-parsing services are expensive at volume, and most open-source pipelines expect a
+large GPU and a Python runtime. hyperparse is built to do the same job on a single consumer GPU:
 
-- **Layout**: 12 region classes per page (text, title, table, picture, formula, caption, code, stamp, …)
-- **Reading order**: OrderNet orders the page's lines and groups them into blocks (paragraphs,
-  headings, lists), around D-FINE's tables and formulas; `--no-ordernet` falls back to XY-cut
-- **Precision**: LayoutNet and OrderNet run as FP16 TensorRT engines (`--tables-precision` /
-  `--order-precision int8` for INT8); see `tools/quant`
-- **Text**: the PDF's own text layer when it is usable, OCR where it isn't (per page or per region);
-  scans turned sideways or upside down are turned upright first (PP-LCNet page orientation), and
-  so are text-layer pages whose text runs sideways (a landscape table on a portrait page)
-- **OCR models**: PP-OCRv6 tiny (default), small or medium, chosen separately for detection and
-  recognition (`--det-model`, `--rec-model`, `--ocr-model` for both, or the web UI's OCR models
-  card, which switches a running server between documents); see [OCR model tiers](#ocr-model-tiers)
-- **Skip what you don't need**: `--ocr none` (layout and the text layer only), `--no-formula`,
-  `--no-tables`, `--no-ordernet`; per request on the server: `ocr=auto|all|none`, `formulas=0|1`,
-  `tables=0|1`, `order=0|1`
-- **Inline styles**: bold, italic, code, strikethrough, underline and super- / subscripts from the
-  text layer, as Markdown
-- **Formulas**: display formulas as LaTeX; inline math in TeX-made PDFs as `$...$`, read from the
-  PDF's glyphs (a port of liteparse's tex_math)
-- **Tables**: table structure from LayoutNet (rows, columns, spanning cells, header rows) as HTML
-  inside the Markdown, cleaned up as liteparse does (currency symbols onto their numbers, wrapped
-  rows folded, group headers spanned, header bands above the table joined); `--no-tables` falls
-  back to pipe tables built from the text's geometry
-- **Images**: `--extract images,tables,formulas` (or `all`, or layout class names such as
-  `code-block`) saves those regions as PNG crops of the page (`--extract-dir`, default
-  `<name>_images/`). Pictures (photos, charts, diagrams), chemical structures and stamps appear in
-  the Markdown as `![picture](file)` where they stand, their inside text left out of the prose;
-  a table gets `![table](file)` right before its parsed HTML table; formulas keep their LaTeX (the
-  crop is saved). On the server: `extract=`, with the PNGs as base64 in the JSON (inline data URIs
-  with `format=markdown`)
-- **Markdown**: per page and for the whole document
-- **CLI**: `hyperparse doc.pdf --md doc.md --out pages.jsonl`
-- **HTTP server**: `hyperparse_server`, with a queue, streaming (NDJSON), Prometheus metrics,
-  health checks and its API docs at `GET /docs`
-- **Web UI**: open the server in a browser (`/` or `/ui`): drop a PDF, see it beside the output,
-  watch its pages stream in, read the rendered Markdown (tables, math) or the JSON with the PDF
-  scrolled in sync page by page, copy or download it
+- It uses the PDF's own text wherever that text is usable, and runs OCR only on the pages or
+  regions that need it.
+- Every model runs as a TensorRT engine built for your exact GPU.
+- There is no Python on the processing path.
 
-Measured on an RTX 4050 Laptop GPU (6 GB):
+## Features
 
-| Set | Pages | Throughput | Notes |
-|---|---|---|---|
-| Server, 300 one-page documents, 8 in flight | 300 | ~94 pages/s | |
-| Mixed documents (ParseBench-1 sample, one PDF) | 302 | ~97 pages/s | born-digital and scanned pages |
-| Scanned pages | 98 | ~45 pages/s | every page OCR'd |
-| arXiv papers | 100 | ~26 pages/s | formula-heavy |
-
-With the default PP-OCRv6 tiny OCR models; see [OCR model tiers](#ocr-model-tiers) for small
-and medium.
-
-With every model loaded it uses about 2.2 GB of GPU memory (peak, measured), which should fit
-4 GB cards. When a GPU
-has less free memory than that (a smaller card, or other programs on it), it leaves out the
-formula model and then LayoutNet tables instead of failing, and says so (`--gpu-memory full`
-loads everything regardless). The models unload after an idle timeout and reload on the next
-request in about 0.6 s. Full numbers:
-[Benchmarks](#benchmarks).
-
-## Benchmarks
-
-All on one RTX 4050 Laptop GPU (6 GB, sm89), TensorRT 11.5, 8 page workers, November 2026.
-
-### Document-parsing benchmarks (full sets)
-
-The five public benchmarks of LlamaIndex's
-[OCRia-nano-1 report](https://www.llamaindex.ai/ocria/ocria-nano-1-report.pdf), each with its official
-scorer, run at 250 dpi. ParseBench and OmniParseBench keep running headers / footers (their ground
-truth has them; hp's page-header / page-footer text is put back around the page Markdown), olmOCR-bench
-and BHL drop them (hp's default). The other columns are the report's numbers (CPU parsers, 16 vCPUs);
-LiteParse + OCRia-nano-1 run here through the same harnesses reproduced them (ParseBench-1 52.7,
-OmniParseBench 74.8, ParseBench-2 59.3).
-
-| Benchmark | hp | LiteParse + OCRia-nano-1 | Indra 1.1.2 | Marker (fast) | LiteParse (Tesseract) |
-|---|---|---|---|---|---|
-| [ParseBench-2](https://huggingface.co/datasets/llamaindex/ParseBench-2) (4,317 pages) | **61.8** | 59.2 | 55.1 | 52.5 | 48.7 |
-| [OmniParseBench](https://github.com/datalab-to/omni_parse_bench) v1.7 (2,937 pages) | **76.8** | 74.8 | 70.9 | 69.8 | 42.3 |
-| [ParseBench-1](https://huggingface.co/datasets/llamaindex/ParseBench) (2,079 docs) | **56.5** | 52.7 | 42.6 | 40.4 | 40.5 |
-| [olmOCR-bench](https://huggingface.co/datasets/allenai/olmOCR-bench) (1,403 PDFs) | **65.9** | 60.9 | 60.8 | 60.8 | 45.7 |
-| [BHL IMPACT](https://huggingface.co/datasets/finebooks/bhl-impact-gt) CER, lower is better (2,165 pages) | 0.050 | **0.048** | 0.062 | 0.067 | 0.275 |
-
-ParseBench-2 by dimension: text 70.7, formatting 81.3, tables 61.0, charts 4.9, layout 82.4, forms 70.4
-(LiteParse + OCRia-nano-1: 68.5 / 82.2 / 59.5 / 3.1 / 72.4 / 69.8). OmniParseBench: text 65.1, tables
-73.4, layout 92.1. olmOCR-bench: arXiv math 61.9, multi-column 75.9, tables 75.5, headers / footers 94.6,
-long tiny text 81.2, old scans 26.2, old-scan math 17.9. hp has no chart model (charts stay figures) and
-its OCR is weakest on handwriting and historical print. GPU / cloud VLM parsers score 79–87 on
-ParseBench-2 (OCRia-1, Reducto, Datalab, Chandra 2).
-
-What moved these numbers, from the previous build (ParseBench-2 / ParseBench-1 / OmniParseBench /
-olmOCR-bench): 59.5 / 51.9 / 70.9 / 60.1 before; D-FINE duplicate boxes dropped (a duplicate Table box
-wrote its table twice); scans turned upright (OmniParseBench rotated pages 61 → 78.5); inline styles
-(ParseBench formatting 75.3 → 81.2, 36.6 → 53.5); TeX math from the PDF's glyphs (olmOCR arXiv math
-18 → 62); table clean-up and header bands (ParseBench tables 57.2 → 60.9, 63.2 → 68.9); detected OCR
-lines merged only inside one layout region (BHL CER 0.085 → 0.050, olmOCR-bench 65.0 → 65.9).
-
-Throughput through these harnesses (about one page per request, 4 requests in flight): 18–20 pages/s.
-A saturated server parses about 64 pages/s of one-page documents (8 in flight, RTX 4050 laptop), as
-fast as the same pages as one PDF: up to 8 documents share the GPU pipeline (`--concurrent-docs`).
-
-### Stage choices
-
-"Before" is hp with XY-cut reading order and geometry-only tables (`--no-ordernet --no-tables`).
-
-### Accuracy
-
-**[olmOCR-bench](https://github.com/allenai/olmocr)**, 140-page stratified subset (835 tests), its
-own scorer:
-
-| Category | Before | hp | | Reference systems | |
-|---|---|---|---|---|---|
-| **Overall** | 49.9 | **55.6** | | OXR-1.0 (4B VLM, 0.05 pages/s) | 86.1 |
-| Order | 43.5 | **55.7** | | Indra OCR 1.1.2 (CPU) | 46.9 |
-| Multi-column | 61.3 | **77.3** | | LiteParse + OCRia-nano-1 (CPU) | 49.8 |
-| Tables | 53.4 | **72.8** | | | |
-| Headers / footers removed | 91.1 | **94.6** | | | |
-| Long tiny text | **79.3** | 75.0 | | | |
-| Old scans | 25.5 | **30.0** | | | |
-| arXiv math / old-scan math | 19.8 / 18.9 | 20.7 / 18.9 | | | |
-
-**[OmniDocBench](https://github.com/opendatalab/OmniDocBench)**, 100-page subset (45 Chinese, 44
-English, 11 mixed or other) and 100 extra table pages (135 tables):
-
-| Metric | Before | hp |
-|---|---|---|
-| Reading order, Kendall tau over text blocks | 0.876 | **0.943** |
-| Page text edit distance (lower is better) | 0.450 | **0.402** |
-| Table TEDS / TEDS-structure (135 tables) | 0.480 / 0.592 | **0.658 / 0.764** |
-| Text F1 (bag of words, CJK characters as words) | 0.933 | 0.933 |
-| Layout recall / precision at IoU 0.5, class accuracy (D-FINE) | 0.920 / 0.947 / 0.966 | same |
-
-**IDL scans**, 751 pages: word F1 0.894 against AWS Textract (P 0.887, R 0.902).
-
-**Display formulas**, 300 from OmniDocBench, rendered with KaTeX and compared as olmOCR-bench does:
-PP-FormulaNet-S 45.0% match (English pages 48.1%, Chinese 33.3%), LaTeX edit distance 0.239.
-
-How the other candidates compared, per stage, on the same pages:
-
-| Stage | Chosen | Alternatives |
-|---|---|---|
-| Layout (recall / class acc.) | D-FINE 0.920 / 0.966 | Indra 0.561 / 0.805, LayoutNet blocks 0.481 / 0.762 |
-| OCR (IDL word F1, OmniDocBench text F1) | PP-OCRv6 0.899 / 0.933 | Indra 0.885 / 0.918, OCRia-nano-1 0.879 / 0.894 |
-| Tables (TEDS) | LayoutNet 0.658 | geometry-only grid 0.480, Indra table heads 0.509 |
-| Reading order (Kendall tau) | OrderNet 0.943 | XY-cut 0.876 |
-| Formulas (render match) | PP-FormulaNet-S 45.0% | Indra math models 13.7–16.3% |
-
-### OCR model tiers
-
-PP-OCRv6 comes in three sizes; hp runs each as a TensorRT engine, detection at up to 1600 px.
-Each component against the other at small (IDL: 751 scanned pages, word F1 = recognition,
-BHL: character error rate on 19th-century scans):
-
-| | IDL word F1 | BHL CER | OmniParseBench | olmOCR-bench |
-|---|---|---|---|---|
-| Detector tiny / small / medium | 0.889 / 0.895 / 0.896 | 0.050 / 0.048 / 0.050 | 76.9 / 77.0 / 77.0 | 65.8 / 65.9 / 66.6 |
-| Recognizer tiny / small / medium | 0.859 / 0.895 / 0.905 | 0.054 / 0.048 / 0.048 | 75.9 / 77.0 / – | 64.5 / 65.9 / – |
-| Both tiny (default) | 0.854 | 0.056 | 75.9 | 64.0 |
-
-Speed on the 98 scanned pages (both components of one size, FP16 engines): tiny ~45 pages/s,
-small ~20, medium ~7. GPU memory: detector 196 / 312 / 534 MiB, recognizer 340 / 1,042 /
-1,230 MiB.
-
-Tiny is the default because OCR is the slowest stage on scans and tiny's recognizer costs
-about a point of OmniParseBench; small's recognizer is the better trade where text accuracy
-matters most (`--rec-model small`), medium's mostly for hard print. All three run as FP16
-(ModelOpt autocast of PaddleOCR's FP32 exports, which score the same: TensorRT 11 builds an
-FP32 ONNX as an FP32 engine, 1.4–2x slower).
-
-### Throughput
-
-Two optimization passes (November 2026), same machine. "Before" is the build before the first;
-"Pass 1" the GPU optimization pass (PP-OCRv6 small at 1280 px); "Now" adds the second pass and
-the FP16 PP-OCRv6 tiny default:
-
-| Set | Pages | Before | Pass 1 | **Now** |
-|---|---|---|---|---|
-| Server, 300 one-page documents, 8 in flight | 300 | 20.0 pages/s | ~64 | **~94** |
-| Mixed documents (ParseBench-1 sample, one PDF) | 302 | 44.2 | 62–66 | **~97** |
-| Scanned pages | 98 | 16.4 | ~24 | **~45** |
-| arXiv papers (formula-heavy) | 100 | 10.3 | ~24.5 | **~26** |
-
-What did it:
-- **Text detection post-processing:** warp-aggregated atomics, 5.7 → 0.25 ms per page. Detection and
-  recognition are pipelined across pages.
-- **Documents overlapped in one long-lived pipeline** in the server.
-- **Formula decoder:** fixed batch 8, length-sorted cohorts with row compaction, asynchronous
-  end-of-sequence checks, host-side shapes, and the key-value cache passed only up to the slots in use.
-- **Text recognition:** a logits plan with a fused FP16 argmax.
-- **D-FINE layout:** built with an all-FP16 backbone, 12.0 → 6.4 ms per page.
-- **Threads and streams:** formulas on their own thread, 3 assembly threads, high-priority page
-  streams. Server tail latency on mixed loads dropped from p99 13–15 s to 0.5–0.7 s.
-
-Second pass:
-- **PP-OCRv6 tiny in FP16 by default:** OCR per scanned page ~24 → ~17 ms; GPU memory 1.1 GB less
-  than small.
-- **Formula decoder:** its key-value cache and logits cross the graph boundary in FP16 (the same
-  values, half the bytes, no cast kernels): arXiv 24.5 → 26.4 pages/s, identical formulas.
-- **Preprocessing on the GPU:** page orientation input and turning (0.5 + 2.9 ms → 0.2 ms per
-  turned scan), LayoutNet's pair rule features and image canvas (6.4 → 0.03 ms at 256 units,
-  134 → 0.4 ms at 1,200), OrderNet on its own stream and its block clustering done once per page.
-  Same outputs throughout (`tests/step34_bench.cu` times each move).
-
-The GPU is 95–100% busy during parses. Accuracy is unchanged or better (table above).
-
-Per-page costs on these runs (the stages overlap: workers, GPU thread and assembly thread run
-concurrently):
-
-| Stage | Where | Cost |
-|---|---|---|
-| Text layer + routing | page workers | 0.5–8 ms per page |
-| Render | page workers | 14–30 ms per page (80–90 ms for ~2000 px images) |
-| Layout (D-FINE) | GPU | ~6.5 ms per page |
-| OCR (det + rec), tiny | GPU | ~17 ms per scanned page (det ~8.5, rec ~8.8) |
-| Formulas | formula thread | batches of up to 8, across pages |
-| LayoutNet (features + net + decode) | assembly thread | 8–24 ms per page with a table |
-| OrderNet (features + net + decode + Markdown) | assembly thread | 0.9–3.2 ms per page |
-
-Model load 1.0–1.1 s from the engine cache (warm-up 0.2 s); reload after an idle unload ~0.6 s.
-
-Network latency in TensorRT, one page, including host-device copies (ms at N = 64 / 256 / 1024
-lines or units):
-
-| | FP32 | FP16 (shipped) | INT8 |
-|---|---|---|---|
-| OrderNet | 0.36 / 0.50 / 3.90 | 0.30 / 0.40 / 2.40 | 0.27 / 0.39 / 2.06 |
-| LayoutNet | 1.27 / 1.70 / 9.50 | 0.81 / 1.18 / 6.56 | 0.84 / 1.25 / 7.41 |
-
-FP16 matches FP32 on the benchmarks above; INT8 LayoutNet is slower and loses 1.4 TEDS points
-(`tools/quant`).
-
-## Why this stack
-
-| Choice | Why |
+| Area | What it does |
 |---|---|
-| **C++ / CUDA end to end** | No Python on the hot path. Resizing, crop batching and preprocessing run as CUDA kernels; text recognition replays CUDA graphs. |
-| **TensorRT** | The fastest inference on NVIDIA GPUs. Engines are built on your machine for your exact GPU from ONNX models on Hugging Face. |
-| **Text layer first** | Most born-digital PDFs already contain correct text. Routing each page (native, partial or full OCR) skips OCR wherever it isn't needed, and that is the biggest speed-up. Routing and glyph recovery are ported from [liteparse](https://github.com/run-llama/liteparse). |
-| **PDFium** ([run-llama's fork](https://github.com/run-llama/pdfium-binaries)) | Robust rendering and text extraction, plus the per-glyph font data that glyph recovery needs. |
-| **D-FINE** (from [SoMark OXR-1.0](https://github.com/SoMarkAI)) | An accurate real-time layout detector: about 14 ms per page at 960² in FP16. |
-| **PP-OCRv6 tiny / small / medium, PP-FormulaNet-S** ([PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)) | Small, fast OCR and formula models that fit next to the layout model in 6 GB; the OCR size is a per-run choice. |
-| **OrderNet** (from [Indra OCR](https://huggingface.co/datalab-to/indra-ocr)) | A 0.73M-parameter reading-order model over text lines: pairwise order, block classes and same-block links, FP16 on TensorRT (~0.4 ms for 256 lines). Against XY-cut: olmOCR-bench 52.3 → 55.6 (order tests 43.5 → 55.7, multi-column 60 → 77, tables 68 → 72.8), OmniDocBench reading-order Kendall tau 0.87 → 0.94–0.95, at 1–3 ms per page on the assembly thread. Its decoding and Markdown are ported from indra_ocr and checked against it (`tests/ordernet_parity_test.cpp`). |
-| **LayoutNet** (from [OCRia-nano-1](https://huggingface.co/llamaindex/OCRia-nano-1)) | A 4.3M-parameter table-structure model over text units and the page image, run on the pages where D-FINE finds a table. Against geometry-only grids: OmniDocBench TEDS 0.480 → 0.643 (135 tables), olmOCR-bench table tests 53.4 → 68.0, at about 25 ms per table page on the assembly thread. Its features and decoder are ported from liteparse and checked against it page by page (`tests/tablenet_parity.cpp`). |
-| **[Drogon](https://github.com/drogonframework/drogon)** | A fast asynchronous C++ HTTP server. |
-
-## Architecture
-
-```
- PDF bytes
-    │
-    ▼
- page workers: forked processes running PDFium                      CPU
-   text layer + glyph recovery ──► route each page: native | partial | full_ocr
-   render only the pages that need pixels ──► shared-memory slot ring
-    │
-    ▼
- GPU pipeline: TensorRT FP16, CUDA streams                           GPU
-   D-FINE layout (two lanes) ──┐
-   PP-OCR det ──► rec ─────────┼──► assembly: reading order (XY-cut), formulas
-   PP-FormulaNet-S ────────────┘    as LaTeX, LayoutNet tables, OrderNet order + blocks, Markdown
-    │
-    ▼
- per-page results, streamed as they finish
-   ├─ hyperparse          JSON lines and/or Markdown files
-   └─ hyperparse_server   JSON, Markdown or NDJSON over HTTP
-```
-
-- **Page workers are processes, not threads.** PDFium isn't thread-safe, and
-  separate processes also isolate crashes: a watchdog times out stuck pages,
-  and a failed page doesn't take down the document.
-- **Documents overlap.** Concurrent parses (server requests) share one pipeline: one document
-  renders while another is on the GPU and a third is assembled, and short documents overtake
-  long ones. Errors stay with their document.
-- **Models load lazily and can unload when idle,** giving the GPU back between bursts.
-- **Model preparation runs in a child process.** It downloads from Hugging Face,
-  checks SHA-256 and builds the engines, so the main process stays free of CUDA
-  until it has forked its workers.
+| Layout | Finds 12 region types on every page: text, title, table, picture, formula, caption, code, stamp, chemical structure, footnote, page header and page footer. |
+| Text | Keeps the PDF's text layer where it is usable and runs OCR elsewhere, per page or per region. Scans that are sideways or upside down are turned upright first, and so are pages whose text runs sideways, such as a landscape table on a portrait page. |
+| OCR models | PP-OCRv6 in three sizes (tiny, small, medium), chosen separately for text detection and recognition. Tiny is the default. |
+| Reading order | OrderNet orders the lines on each page and groups them into paragraphs, headings and lists. XY-cut ordering is available as a fallback. |
+| Tables | LayoutNet recovers rows, columns, spanning cells and header rows, written as HTML inside the Markdown and cleaned up the way LiteParse does. Without LayoutNet, tables are built from the text positions. |
+| Formulas | Display formulas become LaTeX. Inline math in PDFs made with TeX is read from the PDF's glyphs. |
+| Styles | Bold, italic, code, strikethrough, underline, superscripts and subscripts from the text layer are kept as Markdown. |
+| Images | Pictures, charts, chemical structures, stamps, tables and formulas can be saved as PNG files and linked from the Markdown. See [Extracting images and tables](#extracting-images-and-tables). |
+| Output | Markdown for each page and for the whole document, and JSON with every region, line and table. |
+| Interfaces | A command-line tool, an HTTP server with a job queue and streaming results, and a web interface. |
 
 ## Quick start
 
-Linux, an NVIDIA GPU (Turing or newer), CUDA 13 and TensorRT 11. The full guide,
-including the TensorRT options and every path setting, is in
-[BUILDING.md](BUILDING.md).
+Requirements: Linux, an NVIDIA GPU from the Turing generation or newer, CUDA 13 and TensorRT 11.
+[BUILDING.md](BUILDING.md) covers the TensorRT options and every path setting.
 
 ```sh
-uv sync --project trt-env                     # TensorRT 11.5 libraries (or use a system install)
-cmake -S . -B build -G Ninja                  # first run fetches PDFium, Drogon and headers into build/_deps
+uv sync --project trt-env        # TensorRT 11.5 libraries (or use a system install)
+cmake -S . -B build -G Ninja     # the first run downloads PDFium, Drogon and headers into build/_deps
 ninja -C build
-cmake --install build                         # dist/ + symlinks in ~/.local/bin
+cmake --install build            # installs to dist/ and links the binaries into ~/.local/bin
 
-hyperparse --prepare-models                   # first run: download models, build engines (~12 min)
+hyperparse --prepare-models      # first run only: downloads the models and builds the engines (about 12 minutes)
 hyperparse doc.pdf --md doc.md
-hyperparse_server --port 8080                 # then open http://localhost:8080 (API docs: /docs)
+hyperparse_server --port 8080    # then open http://localhost:8080 (API documentation at /docs)
 ```
 
-The models are on Hugging Face at `logxdx/hyperparse-models` (hp downloads only the files its
-`manifest.json` lists). Its `tablenet.onnx` is OCRia-nano-1's LayoutNet, mirrored unmodified with
-its license.
+The models are hosted on Hugging Face at
+[`logxdx/hyperparse-models`](https://huggingface.co/logxdx/hyperparse-models). hyperparse
+downloads only the files listed in the repository's `manifest.json` and checks each one against
+its SHA-256 hash.
 
-## Layout
+## Usage
+
+### Command line
+
+```sh
+hyperparse <in.pdf> [options]
+```
+
+| Option | Description |
+|---|---|
+| `--md FILE` | Write the whole document as Markdown. |
+| `--out FILE` | Write one JSON object per page (regions, lines, formulas, tables, reading order). |
+| `--ocr auto\|all\|none` | `auto` keeps a usable text layer and runs OCR on the rest (default). `all` runs OCR on every page. `none` uses only the text layer and the layout. |
+| `--dpi N` | Render resolution for pages that need OCR (default 150). |
+| `--extract LIST` | Save regions as PNG files. See below. |
+| `--extract-dir DIR` | Folder for the saved images (default `<name>_images/` next to the Markdown file). |
+| `--det-model`, `--rec-model`, `--ocr-model` | OCR model size for detection, recognition, or both: `tiny` (default), `small` or `medium`. |
+| `--no-formula` | Skip formula recognition. |
+| `--no-tables` | Build tables from text positions instead of the LayoutNet model. |
+| `--no-ordernet` | Use XY-cut reading order instead of the OrderNet model. |
+| `--gpu-memory auto\|full` | `auto` leaves out the formula model, then LayoutNet, if the GPU has too little free memory (default). `full` loads everything. |
+| `--models DIR` | Use model files from a local folder instead of Hugging Face. |
+| `--prepare-models` | Download the models, build the engines and exit. |
+
+Run `hyperparse --help` for the full list, including worker counts and engine precision settings.
+
+### Extracting images and tables
+
+`--extract` takes a comma-separated list of groups or layout classes:
+
+| Value | Saves | In the Markdown |
+|---|---|---|
+| `images` | Pictures (photos, charts, diagrams), chemical structures and stamps | `![picture](doc_images/p3-picture-1.png)` at the picture's place in the reading order. Text inside the picture is left out of the surrounding prose. |
+| `tables` | Tables | `![table](doc_images/p5-table-1.png)` directly before the parsed HTML table. |
+| `formulas` | Display formulas | The LaTeX stays as it is. The image is saved but not linked. |
+| `all` | All three groups | As above. |
+| A class name, such as `code-block` or `title` | That layout class | The text stays as text. The image is saved but not linked. |
+
+Example:
+
+```sh
+hyperparse report.pdf --md out/report.md --extract images,tables
+```
+
+This writes `out/report.md` and the images to `out/report_images/`, named by page, type and
+position, for example `p3-picture-1.png`. The links in the Markdown are relative to the Markdown
+file, so the two can be moved together. Images are cropped from the page as rendered (150 DPI by
+default) and are always upright. Without `--extract`, no images are saved and the output is the
+same as before.
+
+### HTTP server and web interface
+
+```sh
+hyperparse_server --port 8080
+```
+
+| Endpoint | Description |
+|---|---|
+| `POST /parse` | Parse a PDF and return JSON for all pages, or Markdown with `format=markdown`. |
+| `POST /parse/stream` | Parse a PDF and stream each page as a JSON line as soon as it is ready. |
+| `GET /models`, `POST /models/config` | Show the loaded models, or switch the OCR model sizes on a running server. |
+| `GET /health`, `GET /metrics` | Health checks and Prometheus metrics. |
+| `GET /docs` | Full API documentation. |
+
+The PDF can be sent as the raw request body, as a multipart form field named `file`, or as base64
+in JSON. Parsing options are query parameters: `ocr`, `dpi`, `formulas`, `tables`, `order`,
+`markdown`, `format` and `extract`. With `extract`, each page's JSON lists its images with their
+PNG data in base64. With `format=markdown`, the images are embedded in the Markdown as data URIs.
+
+Open the server in a browser (`/` or `/ui`) to use the web interface. You can drop in a PDF and
+see it next to the parsed result, with both panes scrolling together page by page. The interface
+shows the rendered Markdown, the raw Markdown, the JSON and any extracted images, and you can copy
+or download each of them. It also lets you switch the OCR model sizes on the running server.
+
+## Performance
+
+All measurements were taken on an RTX 4050 Laptop GPU (6 GB) with TensorRT 11.5, 8 page workers
+and the default PP-OCRv6 tiny models, in November 2026.
+
+### Throughput
+
+| Workload | Pages | Pages per second |
+|---|---|---|
+| Server, 300 one-page documents, 8 requests at a time | 300 | 94 |
+| Mixed documents in one PDF (ParseBench-1 sample, born-digital and scanned) | 302 | 95 |
+| Mixed documents (`mix100`) | 100 | 34 |
+| Scanned pages, all OCR | 98 | 45 |
+| arXiv papers, formula-heavy | 100 | 26 |
+
+With all models loaded, hyperparse uses about 2.2 GB of GPU memory at its peak, so it fits on
+4 GB cards. On a GPU with less free memory, it leaves out the formula model and then the table
+model instead of failing, and reports this (`--gpu-memory full` loads everything regardless).
+The server can unload the models after an idle period (`--idle-unload`) and reloads them on the
+next request in about 0.6 seconds.
+
+### Cost of image extraction
+
+Image extraction has no measurable effect on throughput. Each figure is the mean of three
+alternating runs, with the images written to disk:
+
+| Workload | No extraction | `--extract images,tables` | `--extract all` | Files written with `all` |
+|---|---|---|---|---|
+| Mixed documents (`mix100`) | 34.1 | 34.0 | 34.0 | 196 (13 MB) |
+| Scanned pages | 44.9 | 44.3 | 45.6 | 20 (6 MB) |
+| arXiv papers | 26.1 | 25.9 | 25.7 | 355 (6 MB) |
+| ParseBench-1 sample | 96.0 | 93.2 | 97.0 | 641 (44 MB) |
+
+The differences are within the normal variation between identical runs (about 3 percent).
+Images are cropped while the page is already in memory, and PNG encoding runs on the assembly
+threads, so the GPU path does not slow down.
+
+### Improvements over time
+
+| Workload | Before optimization | First pass | Current |
+|---|---|---|---|
+| Server, 300 one-page documents, 8 requests at a time | 20.0 | 64 | **94** |
+| ParseBench-1 sample, one PDF | 44.2 | 64 | **95** |
+| Scanned pages | 16.4 | 24 | **45** |
+| arXiv papers | 10.3 | 24.5 | **26** |
+
+The first pass:
+
+- Text detection post-processing now uses warp-level atomics, which cut it from 5.7 ms to 0.25 ms
+  per page. Detection and recognition overlap across pages.
+- The server runs all documents through one long-lived pipeline, so they overlap.
+- The formula decoder runs at a fixed batch size of 8, sorts formulas by expected length,
+  compacts finished rows, checks for the end of a formula without stalling the GPU, and passes
+  only the used part of its key-value cache.
+- Text recognition produces raw scores and picks the best character with a fused FP16 kernel.
+- The layout model runs with an all-FP16 backbone, which cut it from 12.0 ms to 6.4 ms per page.
+- Formulas run on their own thread, pages are assembled on 3 threads, and page work runs on
+  high-priority GPU streams. On mixed server loads, the slowest 1 percent of requests went from
+  13 to 15 seconds down to 0.5 to 0.7 seconds.
+
+The second pass:
+
+- The tiny OCR models are the default and run in FP16. OCR per scanned page went from about 24 ms
+  to about 17 ms, and the OCR models use about 0.8 GB less GPU memory than the small ones.
+- The formula decoder passes its cache and scores in FP16 instead of FP32, with identical results.
+  arXiv papers went from 24.5 to 26.4 pages per second.
+- Page orientation, page rotation and the table model's inputs are now prepared on the GPU. For
+  example, the table model's pair features for 1,200 text units went from 134 ms on the CPU to
+  0.4 ms on the GPU. The reading-order model runs on its own GPU stream and plans each page once.
+  All outputs are unchanged (`tests/step34_bench.cu` times each change).
+
+The GPU is 95 to 100 percent busy during a parse.
+
+### Time per stage
+
+The stages overlap: page workers, the GPU thread and the assembly threads run at the same time.
+
+| Stage | Where it runs | Time |
+|---|---|---|
+| Text layer and routing | Page workers | 0.5 to 8 ms per page |
+| Rendering | Page workers | 14 to 30 ms per page (80 to 90 ms for images around 2,000 pixels wide) |
+| Layout (D-FINE) | GPU | about 6.5 ms per page |
+| OCR, tiny models | GPU | about 17 ms per scanned page (detection 8.5 ms, recognition 8.8 ms) |
+| Formulas | Formula thread | batches of up to 8, across pages |
+| Tables (LayoutNet) | Assembly threads | 8 to 24 ms per page with a table |
+| Reading order and Markdown (OrderNet) | Assembly threads | 0.9 to 3.2 ms per page |
+
+Loading the models from the engine cache takes 1.0 to 1.1 seconds, plus 0.2 seconds of warm-up.
+
+## Accuracy
+
+### Document-parsing benchmarks
+
+These are the five public benchmarks from LlamaIndex's
+[OCRia-nano-1 report](https://www.llamaindex.ai/ocria/ocria-nano-1-report.pdf), each scored with
+its official scorer on the full set at 250 DPI. hyperparse was run with the small OCR models
+(`--ocr-model small`). The other columns are the report's figures for CPU-based parsers on 16
+vCPUs. Running LiteParse with OCRia-nano-1 through the same harnesses reproduced the report's
+numbers (ParseBench-1 52.7, OmniParseBench 74.8, ParseBench-2 59.3).
+
+| Benchmark | hyperparse | LiteParse + OCRia-nano-1 | Indra 1.1.2 | Marker (fast) | LiteParse (Tesseract) |
+|---|---|---|---|---|---|
+| [ParseBench-2](https://huggingface.co/datasets/llamaindex/ParseBench-2) (4,317 pages) | **61.8** | 59.2 | 55.1 | 52.5 | 48.7 |
+| [OmniParseBench](https://github.com/datalab-to/omni_parse_bench) v1.7 (2,937 pages) | **76.8** | 74.8 | 70.9 | 69.8 | 42.3 |
+| [ParseBench-1](https://huggingface.co/datasets/llamaindex/ParseBench) (2,079 documents) | **56.5** | 52.7 | 42.6 | 40.4 | 40.5 |
+| [olmOCR-bench](https://huggingface.co/datasets/allenai/olmOCR-bench) (1,403 PDFs) | **65.9** | 60.9 | 60.8 | 60.8 | 45.7 |
+| [BHL IMPACT](https://huggingface.co/datasets/finebooks/bhl-impact-gt) character error rate, lower is better (2,165 pages) | 0.050 | **0.048** | 0.062 | 0.067 | 0.275 |
+
+With the default tiny OCR models the scores are slightly lower: OmniParseBench 76.0 and
+olmOCR-bench 64.0, both still ahead of the CPU parsers, and a BHL character error rate of 0.056.
+See [OCR model tiers](#ocr-model-tiers).
+
+ParseBench and OmniParseBench include running page headers and footers in their reference text,
+so for those two benchmarks hyperparse keeps them in the Markdown. olmOCR-bench and BHL leave
+them out, as hyperparse does by default.
+
+Breakdown by area:
+
+- ParseBench-2: text 70.7, formatting 81.3, tables 61.0, charts 4.9, layout 82.4, forms 70.4
+  (LiteParse with OCRia-nano-1: 68.5, 82.2, 59.5, 3.1, 72.4, 69.8).
+- OmniParseBench: text 65.1, tables 73.4, layout 92.1.
+- olmOCR-bench: arXiv math 61.9, multi-column 75.9, tables 75.5, headers and footers 94.6, long
+  tiny text 81.2, old scans 26.2, old scans with math 17.9.
+
+hyperparse has no chart model, so charts are kept as pictures, and its OCR is weakest on
+handwriting and historical print. GPU and cloud parsers built on vision-language models score 79
+to 87 on ParseBench-2 (OCRia-1, Reducto, Datalab, Chandra 2), at a much higher cost per page.
+
+Changes that moved these scores, compared with the previous build (ParseBench-2, ParseBench-1,
+OmniParseBench and olmOCR-bench were 59.5, 51.9, 70.9 and 60.1):
+
+- Duplicate layout boxes are dropped. A duplicated table box used to write its table twice.
+- Scans are turned upright, which raised OmniParseBench's rotated-page score from 61 to 78.5.
+- Inline styles raised ParseBench formatting from 75.3 to 81.2 (ParseBench-2) and from 36.6 to 53.5
+  (ParseBench-1).
+- TeX math read from the PDF's glyphs raised olmOCR-bench arXiv math from 18 to 62.
+- Table clean-up and header bands raised ParseBench tables from 57.2 to 60.9 and from 63.2 to 68.9.
+- OCR lines are merged only within one layout region, which lowered the BHL error rate from 0.085
+  to 0.050 and raised olmOCR-bench from 65.0 to 65.9.
+- Pages whose text runs sideways are now parsed upright, which raised OmniParseBench's rotation
+  score from 74.8 to 82.2 with the tiny models.
+
+### Component evaluations
+
+"Before" is hyperparse with XY-cut reading order and tables built from text positions
+(`--no-ordernet --no-tables`).
+
+**[olmOCR-bench](https://github.com/allenai/olmocr)**, a stratified subset of 140 pages (835
+tests), scored with its own scorer:
+
+| Category | Before | hyperparse | | Reference system | Score |
+|---|---|---|---|---|---|
+| **Overall** | 49.9 | **55.6** | | OXR-1.0 (4B vision-language model, 0.05 pages/s) | 86.1 |
+| Order | 43.5 | **55.7** | | Indra OCR 1.1.2 (CPU) | 46.9 |
+| Multi-column | 61.3 | **77.3** | | LiteParse + OCRia-nano-1 (CPU) | 49.8 |
+| Tables | 53.4 | **72.8** | | | |
+| Headers and footers removed | 91.1 | **94.6** | | | |
+| Long tiny text | **79.3** | 75.0 | | | |
+| Old scans | 25.5 | **30.0** | | | |
+| arXiv math, old scans with math | 19.8, 18.9 | 20.7, 18.9 | | | |
+
+**[OmniDocBench](https://github.com/opendatalab/OmniDocBench)**, a subset of 100 pages (45 Chinese,
+44 English, 11 mixed or other) and 100 additional table pages (135 tables):
+
+| Metric | Before | hyperparse |
+|---|---|---|
+| Reading order, Kendall tau over text blocks | 0.876 | **0.943** |
+| Page text edit distance (lower is better) | 0.450 | **0.402** |
+| Table TEDS and TEDS-structure (135 tables) | 0.480 and 0.592 | **0.658 and 0.764** |
+| Text F1 (bag of words, Chinese characters counted as words) | 0.933 | 0.933 |
+| Layout recall, precision at IoU 0.5 and class accuracy (D-FINE) | 0.920, 0.947 and 0.966 | unchanged |
+
+**IDL scans**, 751 pages: word F1 of 0.894 against AWS Textract (precision 0.887, recall 0.902).
+
+**Display formulas**, 300 from OmniDocBench, rendered with KaTeX and compared the way olmOCR-bench
+does: PP-FormulaNet-S matches 45.0 percent (48.1 percent on English pages, 33.3 percent on Chinese
+pages), with a LaTeX edit distance of 0.239.
+
+How the alternatives compared for each stage, on the same pages:
+
+| Stage | Chosen | Alternatives |
+|---|---|---|
+| Layout (recall, class accuracy) | D-FINE 0.920, 0.966 | Indra 0.561, 0.805; LayoutNet blocks 0.481, 0.762 |
+| OCR (IDL word F1, OmniDocBench text F1) | PP-OCRv6 0.899, 0.933 | Indra 0.885, 0.918; OCRia-nano-1 0.879, 0.894 |
+| Tables (TEDS) | LayoutNet 0.658 | Text-position grid 0.480; Indra table heads 0.509 |
+| Reading order (Kendall tau) | OrderNet 0.943 | XY-cut 0.876 |
+| Formulas (render match) | PP-FormulaNet-S 45.0 percent | Indra math models 13.7 to 16.3 percent |
+
+### OCR model tiers
+
+PP-OCRv6 comes in three sizes. hyperparse runs each one as an FP16 TensorRT engine, with text
+detection at up to 1,600 pixels. Each row below changes one component and keeps the other at
+small. IDL is 751 scanned pages (word F1 measures recognition), and BHL measures the character
+error rate on 19th-century scans.
+
+| Configuration | IDL word F1 | BHL error rate | OmniParseBench | olmOCR-bench |
+|---|---|---|---|---|
+| Detector: tiny, small, medium | 0.889, 0.895, 0.896 | 0.050, 0.048, 0.050 | 76.9, 77.0, 77.0 | 65.8, 65.9, 66.6 |
+| Recognizer: tiny, small, medium | 0.859, 0.895, 0.905 | 0.054, 0.048, 0.048 | 75.9, 77.0, n/a | 64.5, 65.9, n/a |
+| Both tiny (default) | 0.854 | 0.056 | 75.9 | 64.0 |
+
+| Size | Scanned pages per second | Detector GPU memory | Recognizer GPU memory |
+|---|---|---|---|
+| Tiny (default) | 45 | 196 MiB | 340 MiB |
+| Small | 20 | 312 MiB | 1,042 MiB |
+| Medium | 7 | 534 MiB | 1,230 MiB |
+
+Tiny is the default because OCR is the slowest stage on scans, and the tiny recognizer costs about
+one point on OmniParseBench. The small recognizer is the better choice when text accuracy matters
+most (`--rec-model small`), and the medium models help mainly with difficult print. All three
+sizes run in FP16, converted from PaddleOCR's FP32 models with NVIDIA ModelOpt. The FP16 models
+score the same as the FP32 ones and run 1.4 to 2 times faster.
+
+## Design
+
+### Pipeline
 
 ```
-src/          the engine: page pipeline, models, text layer, tables, model store
-src/core/     building blocks: TensorRT wrapper, OCR kernels and recognition,
-              reading order, PDF text layer, Markdown export
-server/       hyperparse_server (Drogon routes, queue, metrics, API docs)
-tools/        Drogon build script, evaluation scripts
-tests/        engine and HTTP end-to-end tests
+ PDF bytes
+    |
+    v
+ Page workers: separate processes running PDFium                         CPU
+   text layer and glyph recovery, then each page is routed: native, partial OCR or full OCR
+   only pages that need pixels are rendered, into a shared-memory ring of page slots
+    |
+    v
+ GPU pipeline: TensorRT FP16 engines on CUDA streams                       GPU
+   D-FINE layout (two lanes)
+   PP-OCRv6 text detection and recognition
+   PP-FormulaNet-S formulas
+    |
+    v
+ Assembly threads: LayoutNet tables, OrderNet reading order and blocks,
+   image crops, Markdown
+    |
+    v
+ Per-page results, delivered as each page finishes
+   hyperparse:          JSON lines, Markdown and image files
+   hyperparse_server:   JSON, Markdown or a stream of JSON lines over HTTP
+```
+
+- **Page workers are processes, not threads.** PDFium is not thread-safe, and separate processes
+  also contain crashes. A watchdog stops pages that hang, and a failed page does not stop the rest
+  of the document.
+- **Documents overlap.** Concurrent server requests share one pipeline. One document can render
+  while another runs on the GPU and a third is assembled, and short documents finish ahead of long
+  ones. An error affects only its own document.
+- **Models load on first use and can unload when idle,** which frees the GPU between bursts of
+  work.
+- **Model preparation runs in a child process.** It downloads the models, checks their hashes and
+  builds the engines, so the main process does not touch CUDA until its page workers have started.
+
+### Technology choices
+
+| Choice | Reason |
+|---|---|
+| **C++ and CUDA throughout** | No Python on the processing path. Resizing, crop batching and preprocessing run as CUDA kernels, and text recognition replays CUDA graphs. |
+| **TensorRT** | The fastest inference on NVIDIA GPUs. Engines are built on your machine for your GPU, from ONNX models on Hugging Face. |
+| **Text layer first** | Most born-digital PDFs already contain correct text. Routing each page to native text, partial OCR or full OCR skips OCR wherever it is not needed, which is the largest single speed-up. Routing and glyph recovery are ported from [LiteParse](https://github.com/run-llama/liteparse). |
+| **PDFium** ([run-llama's fork](https://github.com/run-llama/pdfium-binaries)) | Reliable rendering and text extraction, including the per-glyph font data that glyph recovery needs. |
+| **D-FINE** (from [SoMark OXR-1.0](https://github.com/SoMarkAI)) | An accurate real-time layout detector: about 6.5 ms per page at 960 x 960 pixels with an FP16 backbone. |
+| **PP-OCRv6 and PP-FormulaNet-S** ([PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR)) | Small, fast OCR and formula models that fit next to the layout model in 6 GB. The OCR model size can be chosen for each run. |
+| **OrderNet** (from [Indra OCR](https://huggingface.co/datalab-to/indra-ocr)) | A reading-order model with 0.73 million parameters that works on text lines: it predicts their order, block types and which lines belong together. It runs in about 0.4 ms for 256 lines. Compared with XY-cut, it raises olmOCR-bench from 52.3 to 55.6 (order tests from 43.5 to 55.7, multi-column from 60 to 77, tables from 68 to 72.8) and OmniDocBench reading order from 0.87 to 0.94. Its decoding and Markdown are ported from indra_ocr and checked against it (`tests/ordernet_parity_test.cpp`). |
+| **LayoutNet** (from [OCRia-nano-1](https://huggingface.co/llamaindex/OCRia-nano-1)) | A table-structure model with 4.3 million parameters that works on text units and the page image. It runs on pages where the layout model finds a table. Compared with grids built from text positions, it raises OmniDocBench TEDS from 0.480 to 0.643 (135 tables) and olmOCR-bench table tests from 53.4 to 68.0, at about 25 ms per table page. Its features and decoder are ported from LiteParse and checked against it page by page (`tests/tablenet_parity.cpp`). |
+| **[Drogon](https://github.com/drogonframework/drogon)** | A fast asynchronous C++ HTTP server. |
+
+The table and reading-order models also have INT8 versions (`--tables-precision int8`,
+`--order-precision int8`). FP16 is the default because it matches FP32 on every benchmark, while
+INT8 LayoutNet is slower and loses 1.4 TEDS points (see `tools/quant`). Network times in
+TensorRT for one page, including copies to and from the GPU, in ms at 64, 256 and 1,024 lines or
+text units:
+
+| Model | FP32 | FP16 (default) | INT8 |
+|---|---|---|---|
+| OrderNet | 0.36, 0.50, 3.90 | 0.30, 0.40, 2.40 | 0.27, 0.39, 2.06 |
+| LayoutNet | 1.27, 1.70, 9.50 | 0.81, 1.18, 6.56 | 0.84, 1.25, 7.41 |
+
+## Repository layout
+
+```
+src/          the engine: page pipeline, models, text layer, tables, image extraction, model store
+src/core/     building blocks: TensorRT wrapper, OCR kernels and recognition, reading order,
+              PDF text layer, Markdown export
+server/       hyperparse_server: HTTP routes, job queue, metrics, API documentation, web interface
+tools/        build and evaluation scripts
+tests/        engine and HTTP end-to-end tests, benchmarks
 trt-env/      optional pip-based TensorRT for building
 ```
 
 ## Acknowledgements and licenses
 
-hyperparse stands on [liteparse](https://github.com/run-llama/liteparse),
-SoMark OXR, PaddleOCR, PDFium and Drogon. Code under other licenses keeps them
-(see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)), and the models keep
-theirs, listed with them on Hugging Face.
+hyperparse builds on [LiteParse](https://github.com/run-llama/liteparse), SoMark OXR, PaddleOCR,
+Indra OCR, OCRia-nano-1, PDFium and Drogon. Code under other licenses keeps its license (see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)), and each model keeps its own license, listed
+with it on Hugging Face. The LayoutNet model (`tablenet.onnx`) is OCRia-nano-1's, mirrored
+unmodified with its license.
