@@ -45,6 +45,10 @@ struct PlanSpec {
   // to it (padded / cut inside the graph): engine_build.cpp.
   std::vector<std::string> len_inputs = {}, len_outputs = {};
   int len_axis = 0;
+  // Inputs and outputs taken / given in FP16 instead of the ONNX's FP32 (half_io in
+  // engine_build.cpp): an input whose only use is a cast to FP16, an output that is a cast of an
+  // FP16 tensor (same values, half the bytes, no cast kernels), or else an FP32 output cast down.
+  std::vector<std::string> half_io = {};
 };
 
 // PP-OCRv6 text detection + recognition come in three tiers (tiny 0.4M + 1.1M parameters, small

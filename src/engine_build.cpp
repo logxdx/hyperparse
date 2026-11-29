@@ -7,6 +7,7 @@
 #include <chrono>
 #include <deque>
 #include <cstdio>
+#include <iterator>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -226,6 +227,135 @@ void pad_length_axis(nvinfer1::INetworkDefinition &net, const std::vector<std::s
   }
 }
 
+// PlanSpec::half_io, inputs: graph inputs of the ONNX (serialized ModelProto, edited in place)
+// that are FP32 and whose every use is a Cast to FP16 are declared FP16 instead, so the casts
+// become no-ops and the values are the same. (TensorRT 11.5 cannot swap a network input for
+// another: INetworkDefinition::removeTensor keeps it in the graph and the build fails.) Only
+// one-byte varints change (elem_type 1 -> 10), so no length prefix moves. Returns the inputs made
+// FP16.
+std::vector<std::string> half_inputs_onnx(std::string &model, const std::vector<std::string> &names) {
+  struct Field {
+    uint32_t num, wt;
+    size_t beg, end;  // payload: [beg, end) for length-delimited, the varint's bytes otherwise
+    uint64_t v;
+  };
+  auto fields = [&](size_t beg, size_t end) {
+    std::vector<Field> out;
+    auto varint = [&](size_t &i, uint64_t &v) {
+      v = 0;
+      for (int sh = 0; i < end && sh < 64; sh += 7) {
+        const uint8_t c = static_cast<uint8_t>(model[i++]);
+        v |= static_cast<uint64_t>(c & 0x7f) << sh;
+        if (!(c & 0x80)) return true;
+      }
+      return false;
+    };
+    for (size_t i = beg; i < end;) {
+      uint64_t tag = 0, v = 0;
+      if (!varint(i, tag)) throw std::runtime_error("ONNX: bad protobuf");
+      Field f{static_cast<uint32_t>(tag >> 3), static_cast<uint32_t>(tag & 7), i, i, 0};
+      if (f.wt == 0) {
+        if (!varint(i, v)) throw std::runtime_error("ONNX: bad protobuf");
+        f.end = i, f.v = v;
+      } else if (f.wt == 2) {
+        if (!varint(i, v) || i + v > end) throw std::runtime_error("ONNX: bad protobuf");
+        f.beg = i, f.end = i + v, i += v;
+      } else if (f.wt == 1 || f.wt == 5) {
+        i += f.wt == 1 ? 8 : 4;
+        f.end = i;
+      } else {
+        throw std::runtime_error("ONNX: unsupported protobuf wire type");
+      }
+      out.push_back(f);
+    }
+    return out;
+  };
+  auto str = [&](const Field &f) { return model.substr(f.beg, f.end - f.beg); };
+  auto find = [&](const std::vector<Field> &fs, uint32_t num) -> const Field * {
+    for (const Field &f : fs)
+      if (f.num == num) return &f;
+    return nullptr;
+  };
+  const std::vector<Field> top = fields(0, model.size());
+  const Field *graph = find(top, 7);  // ModelProto.graph
+  if (!graph) throw std::runtime_error("ONNX: no graph");
+  const std::vector<Field> g = fields(graph->beg, graph->end);
+  // Inputs used by anything but a Cast to FP16 (NodeProto: input 1, op_type 4, attribute 5;
+  // AttributeProto: name 1, i 3; TensorProto FLOAT16 = 10).
+  std::vector<std::string> other_use;
+  for (const Field &n : g) {
+    if (n.num != 1 || n.wt != 2) continue;
+    const std::vector<Field> nf = fields(n.beg, n.end);
+    const Field *op = find(nf, 4);
+    bool to_half = false;
+    if (op && str(*op) == "Cast")
+      for (const Field &at : nf)
+        if (at.num == 5 && at.wt == 2) {
+          const std::vector<Field> af = fields(at.beg, at.end);
+          const Field *an = find(af, 1), *ai = find(af, 3);
+          if (an && ai && str(*an) == "to" && ai->v == 10) to_half = true;
+        }
+    if (!to_half)
+      for (const Field &in : nf)
+        if (in.num == 1 && in.wt == 2) other_use.push_back(str(in));
+  }
+  std::vector<std::string> done;
+  for (const Field &vi : g) {  // GraphProto.input (11): ValueInfoProto name 1, type 2
+    if (vi.num != 11 || vi.wt != 2) continue;
+    const std::vector<Field> vf = fields(vi.beg, vi.end);
+    const Field *name = find(vf, 1), *type = find(vf, 2);
+    if (!name || !type) continue;
+    const std::string nm = str(*name);
+    if (std::find(names.begin(), names.end(), nm) == names.end() ||
+        std::find(other_use.begin(), other_use.end(), nm) != other_use.end())
+      continue;
+    const std::vector<Field> tf = fields(type->beg, type->end);
+    const Field *tt = find(tf, 1);  // TypeProto.tensor_type
+    if (!tt) continue;
+    const std::vector<Field> ef = fields(tt->beg, tt->end);
+    const Field *et = find(ef, 1);  // elem_type
+    if (!et || et->wt != 0 || et->v != 1 || et->end - et->beg != 1) continue;  // FP32, one byte
+    model[et->beg] = 10;
+    done.push_back(nm);
+  }
+  return done;
+}
+
+// PlanSpec::half_io, outputs: an FP32 output made by a cast from FP16 is replaced by that FP16
+// tensor (same values); any other FP32 output is cast down (as its FP16 consumer would). Inputs
+// must be FP16 by now (half_inputs_onnx).
+void half_io(nvinfer1::INetworkDefinition &net, const std::vector<std::string> &names, const std::string &plan) {
+  auto producer = [&](nvinfer1::ITensor *t) -> nvinfer1::ILayer * {
+    for (int l = 0; l < net.getNbLayers(); ++l)
+      for (int o = 0; o < net.getLayer(l)->getNbOutputs(); ++o)
+        if (net.getLayer(l)->getOutput(o) == t) return net.getLayer(l);
+    return nullptr;
+  };
+  for (const std::string &name : names) {
+    nvinfer1::ITensor *in = nullptr, *out = nullptr;
+    for (int i = 0; i < net.getNbInputs(); ++i)
+      if (name == net.getInput(i)->getName()) in = net.getInput(i);
+    for (int i = 0; i < net.getNbOutputs(); ++i)
+      if (name == net.getOutput(i)->getName()) out = net.getOutput(i);
+    if (in) {
+      if (in->getType() != nvinfer1::DataType::kHALF)
+        throw std::runtime_error(plan + ": input " + name + " is not only cast to FP16, cannot take it in FP16");
+    } else if (out) {
+      if (out->getType() == nvinfer1::DataType::kHALF) continue;
+      nvinfer1::ILayer *p = producer(out);
+      nvinfer1::ITensor *h = p && p->getType() == nvinfer1::LayerType::kCAST && p->getInput(0)->getType() == nvinfer1::DataType::kHALF
+                                 ? p->getInput(0)
+                                 : net.addCast(*out, nvinfer1::DataType::kHALF)->getOutput(0);
+      net.unmarkOutput(*out);
+      out->setName((name + "_fp32").c_str());
+      h->setName(name.c_str());
+      net.markOutput(*h);
+    } else {
+      throw std::runtime_error(plan + ": no input or output " + name);
+    }
+  }
+}
+
 std::vector<PlanSpec> make_specs() {
   std::vector<PlanSpec> s;
   for (const std::string &t : ocr_tiers()) {
@@ -269,8 +399,13 @@ std::vector<PlanSpec> make_specs() {
   const int64_t B = 8;
   s.push_back({"formula/encoder.onnx", "formula/encoder.plan", ModelGroup::kFormula,
                {{{"x", {1, 1, 384, 384}, {1, 1, 384, 384}, {B, 1, 384, 384}}}}, 3.0});
-  s.push_back({"formula/prep.onnx", "formula/prep.plan", ModelGroup::kFormula,
-               {{{"memory", {1, 144, 2048}, {B, 144, 2048}, {B, 144, 2048}}}}});
+  // Cross- and self-attention KV and the logits cross the graph boundaries in FP16: the step casts
+  // its FP32 inputs to FP16 first and its outputs come from FP16, so the values are the same, at
+  // half the bytes per step and without the cast kernels (half_io).
+  PlanSpec prep{"formula/prep.onnx", "formula/prep.plan", ModelGroup::kFormula,
+                {{{"memory", {1, 144, 2048}, {B, 144, 2048}, {B, 144, 2048}}}}};
+  prep.half_io = {"ck", "cv"};
+  s.push_back(std::move(prep));
   auto kv = [](int64_t b, int64_t len = 1056) { return std::vector<int64_t>{2, b, 16, len, 24}; };
   auto ckv = [](int64_t b) { return std::vector<int64_t>{2, b, 16, 144, 24}; };
   PlanSpec step{"formula/step_batched_fp16.onnx", "formula/step_fp16.plan", ModelGroup::kFormula,
@@ -285,6 +420,7 @@ std::vector<PlanSpec> make_specs() {
   step.len_inputs = {"kb", "vb"};
   step.len_outputs = {"kb_out", "vb_out"};
   step.len_axis = 3;
+  step.half_io = {"kb", "vb", "ck", "cv", "kb_out", "vb_out", "logits"};
   s.push_back(std::move(step));
   // LayoutNet, FP16 (autocast; attention masks -3e4 instead of -1e9 so they fit) or INT8 (Q/DQ,
   // rest FP16). Units 2..1500 (pages with more skip the model, as the reference does).
@@ -341,7 +477,16 @@ void build_plan(const PlanSpec &spec, const std::string &onnx_dir, const std::st
   if (!builder) throw std::runtime_error("TensorRT: cannot create a builder");
   std::unique_ptr<nvinfer1::INetworkDefinition> net(builder->createNetworkV2(0));  // strongly typed (TRT 11)
   std::unique_ptr<nvonnxparser::IParser> parser(nvonnxparser::createParser(*net, logger));
-  if (!parser->parseFromFile(onnx.c_str(), static_cast<int>(nvinfer1::ILogger::Severity::kERROR))) {
+  bool parsed = false;
+  if (spec.half_io.empty()) {
+    parsed = parser->parseFromFile(onnx.c_str(), static_cast<int>(nvinfer1::ILogger::Severity::kERROR));
+  } else {  // FP16 inputs: declared so in the model bytes before parsing (half_inputs_onnx)
+    std::ifstream f(onnx, std::ios::binary);
+    std::string model((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    half_inputs_onnx(model, spec.half_io);
+    parsed = parser->parse(model.data(), model.size(), onnx.c_str());
+  }
+  if (!parsed) {
     std::string err = "cannot parse " + onnx;
     for (int i = 0; i < parser->getNbErrors(); ++i) err += std::string("\n  ") + parser->getError(i)->desc();
     throw std::runtime_error(err);
@@ -375,6 +520,7 @@ void build_plan(const PlanSpec &spec, const std::string &onnx_dir, const std::st
   std::vector<std::vector<uint16_t>> fp16_weights;  // referenced by the network until the build ends
   if (!spec.fp16_scopes.empty() && strip_casts(*net, spec.fp16_scopes, fp16_weights) == 0)
     throw std::runtime_error("no FP32 casts to strip in " + onnx);
+  if (!spec.half_io.empty()) half_io(*net, spec.half_io, spec.plan);
   if (!spec.len_inputs.empty()) pad_length_axis(*net, spec.len_inputs, spec.len_outputs, spec.len_axis, spec.plan);
   std::unique_ptr<nvinfer1::IBuilderConfig> cfg(builder->createBuilderConfig());
   // Tactic workspace: the spec's, but at most 60% of the free device memory, so a small GPU

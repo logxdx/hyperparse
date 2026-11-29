@@ -24,6 +24,7 @@
 #include <string>
 #include <vector>
 
+#include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
 #include "core/common/cuda/cuda_ptr.h"
@@ -84,7 +85,8 @@ class FormulaRecognizer {
   int x_half_ = 0;                    // pinned input half the next encoder batch fills
   hp::core::CudaHostPtr<float> h_x_;  // 2 x kBatch encoder inputs
   hp::core::CudaHostPtr<int> h_eos_;  // per cohort row: step + 1 of its first EOS, 0 = none yet (GPU-written)
-  hp::core::CudaPtr<float> d_x_, d_mem_, d_ckv_, d_kv_, d_logits_;
+  hp::core::CudaPtr<float> d_x_, d_mem_;
+  hp::core::CudaPtr<__half> d_ckv_, d_kv_, d_logits_;  // FP16 at the graph boundaries (engine_build half_io)
   hp::core::CudaPtr<int64_t> d_tok_, d_pos_, d_hist_;
 };
 

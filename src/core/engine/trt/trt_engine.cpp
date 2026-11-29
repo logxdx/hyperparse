@@ -263,6 +263,7 @@ void TrtEngine::select_profile(int profile_idx, cudaStream_t stream) {
 }
 
 nvinfer1::DataType TrtEngine::output_type() const { return engine_->getTensorDataType(output_name_.c_str()); }
+nvinfer1::DataType TrtEngine::tensor_type(const char *name) const { return engine_->getTensorDataType(name); }
 
 int TrtEngine::num_profiles() const noexcept {
   return engine_ ? engine_->getNbOptimizationProfiles() : 1;

@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <stdexcept>
+#include <string>
 
 #include <cuda_runtime.h>
 
@@ -14,14 +15,17 @@ namespace {
 struct ModelMiB {
   double base = 380;     // CUDA context, page buffers, warm-up growth, headroom for peaks
   double layout = 454;   // two D-FINE lanes
-  double det = 280;      // batch-1 plan, up to 1600 x 1600
-  double rec = 1050;     // one profile up to 32 x 4000 (small); tiny's is smaller, same order
   double orient = 36;
-  double formula = 760;  // PP-FormulaNet-S encoder, prep, decoder step + KV buffers
+  double formula = 610;  // PP-FormulaNet-S encoder, prep, decoder step + FP16 KV buffers
   double tables = 280;   // LayoutNet
   double order = 62;     // OrderNet
 };
 constexpr ModelMiB kModelMiB{};
+
+// PP-OCRv6 det (batch-1 plan up to 1600 x 1600) and rec (one profile up to 32 x 4000) per tier,
+// FP16 plans.
+double det_mib(const std::string &tier) { return tier == "medium" ? 534 : tier == "small" ? 312 : 196; }
+double rec_mib(const std::string &tier) { return tier == "medium" ? 1230 : tier == "small" ? 1042 : 338; }
 
 }  // namespace
 
@@ -49,7 +53,7 @@ GpuInfo query_gpu() {
 double estimate_mib(const ModelConfig &c) {
   const ModelMiB &m = kModelMiB;
   double mib = m.base + m.layout;
-  if (c.ocr) mib += m.det + m.rec + (c.orient ? m.orient : 0);
+  if (c.ocr) mib += det_mib(c.det_tier) + rec_mib(c.rec_tier) + (c.orient ? m.orient : 0);
   if (c.formula) mib += m.formula;
   if (c.tables) mib += m.tables;
   if (c.ordernet) mib += m.order;

@@ -43,6 +43,7 @@ public:
 
   // Data type of the (first) output tensor.
   [[nodiscard]] nvinfer1::DataType output_type() const;
+  [[nodiscard]] nvinfer1::DataType tensor_type(const char *name) const;
 
   // Returns the number of optimization profiles in the engine.
   [[nodiscard]] int num_profiles() const noexcept;

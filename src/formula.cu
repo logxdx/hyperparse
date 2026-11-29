@@ -104,14 +104,14 @@ struct Rows {
 
 // Greedy pick per (slot, token): the next input token of the slot and, for a live slot, its
 // cohort row's history; an EOS marks the row done in `done` (pinned host memory).
-__global__ void argmax_rows(const float *__restrict__ lg, int64_t *__restrict__ tok, int64_t *__restrict__ hist,
+__global__ void argmax_rows(const __half *__restrict__ lg, int64_t *__restrict__ tok, int64_t *__restrict__ hist,
                             Rows rows, int it, int64_t eos, int *done, int V) {
   const int row = blockIdx.x;
-  const float *p = lg + (size_t)row * V;
+  const __half *p = lg + (size_t)row * V;
   float m = -1e30f;
   int mi = 0;
   for (int i = threadIdx.x; i < V; i += blockDim.x)
-    if (p[i] > m) { m = p[i]; mi = i; }
+    if (const float v = __half2float(p[i]); v > m) { m = v; mi = i; }
   for (int s = 16; s > 0; s >>= 1) {  // ties -> lower index
     const float ov = __shfl_down_sync(0xffffffffu, m, s);
     const int oi = __shfl_down_sync(0xffffffffu, mi, s);
@@ -235,13 +235,18 @@ bool FormulaRecognizer::load(const std::string &dir) {
   tok_ = hp::core::formula::FormulaTokenizer::load(dir + "/tokenizer.json");
   if (!tok_) return false;
   enc_out_ = enc_->output_names().at(0);
+  // A plan built before half_io takes FP32 here: rebuilt by its key, but never read as FP16.
+  for (const char *t : {"kb", "vb", "ck", "cv", "kb_out", "vb_out", "logits"})
+    if (step_->tensor_type(t) != nvinfer1::DataType::kHALF) return false;
+  if (prep_->tensor_type("ck") != nvinfer1::DataType::kHALF || prep_->tensor_type("cv") != nvinfer1::DataType::kHALF)
+    return false;
   h_x_ = hp::core::CudaHostPtr<float>(2 * B * kX);
   h_eos_ = hp::core::CudaHostPtr<int>(kCohort);
   d_x_ = hp::core::CudaPtr<float>(B * kX);
   d_mem_ = hp::core::CudaPtr<float>(B * kMem);
-  d_ckv_ = hp::core::CudaPtr<float>(2 * G * 2 * kCkv);  // [set][group][ck, cv]
-  d_kv_ = hp::core::CudaPtr<float>((G + 1) * 2 * kKv);  // [buffer][k, v]: a group's KV + one to step into
-  d_logits_ = hp::core::CudaPtr<float>((size_t)B * 3 * VOCAB);
+  d_ckv_ = hp::core::CudaPtr<__half>(2 * G * 2 * kCkv);  // [set][group][ck, cv]
+  d_kv_ = hp::core::CudaPtr<__half>((G + 1) * 2 * kKv);  // [buffer][k, v]: a group's KV + one to step into
+  d_logits_ = hp::core::CudaPtr<__half>((size_t)B * 3 * VOCAB);
   d_tok_ = hp::core::CudaPtr<int64_t>((size_t)G * B * 3);
   d_hist_ = hp::core::CudaPtr<int64_t>((size_t)kCohort * MAXIT * 3);
   std::vector<int64_t> pos(MAXIT);
@@ -285,7 +290,7 @@ bool FormulaRecognizer::set_step_batch(int nb, int len) {
 void FormulaRecognizer::encode_step(const std::vector<FormulaCrop> &crops, const std::vector<int> &order,
                                     EncodeJob &job) {
   const int i = job.next, g = i / B, b = i % B;
-  float *ck = d_ckv_.get() + (size_t)(job.set * G + g) * 2 * kCkv;
+  __half *ck = d_ckv_.get() + (size_t)(job.set * G + g) * 2 * kCkv;
   if (b == 0) {  // a new step batch: the other pinned half, once its uploads are done
     x_half_ ^= 1;
     CUDA_CHECK(cudaEventSynchronize(x_free_[x_half_]));
@@ -351,7 +356,7 @@ void FormulaRecognizer::decode_cohort(int n, int set, std::vector<std::vector<in
     Group grp{g, g, {}};
     for (int b = 0; b < B; ++b) grp.rows.r[b] = g * B + b < n ? g * B + b : -1;
     gs.push_back(grp);
-    CUDA_CHECK(cudaMemsetAsync(kv(g), 0, 2 * kKv * sizeof(float), s));
+    CUDA_CHECK(cudaMemsetAsync(kv(g), 0, 2 * kKv * sizeof(__half), s));
     CUDA_CHECK(cudaMemsetAsync(tok(g), 0, (size_t)B * 3 * sizeof(int64_t), s));  // <s> = 0
   }
   // Row a of group `from` -> empty slot b of group `to`: everything its next step reads.
@@ -360,11 +365,11 @@ void FormulaRecognizer::decode_cohort(int n, int set, std::vector<std::vector<in
     for (int l = 0; l < 2; ++l) {
       const size_t sk = (size_t)(l * B + a), dk = (size_t)(l * B + b);
       for (size_t off : {size_t{0}, kKv})
-        CUDA_CHECK(cudaMemcpyAsync(kv(to.kv) + off + dk * row, kv(from.kv) + off + sk * row, row * sizeof(float),
+        CUDA_CHECK(cudaMemcpyAsync(kv(to.kv) + off + dk * row, kv(from.kv) + off + sk * row, row * sizeof(__half),
                                    cudaMemcpyDeviceToDevice, s));
       for (size_t off : {size_t{0}, kCkv})
         CUDA_CHECK(cudaMemcpyAsync(ckv(to.slot) + off + dk * kCkvRow, ckv(from.slot) + off + sk * kCkvRow,
-                                   kCkvRow * sizeof(float), cudaMemcpyDeviceToDevice, s));
+                                   kCkvRow * sizeof(__half), cudaMemcpyDeviceToDevice, s));
     }
     CUDA_CHECK(cudaMemcpyAsync(tok(to.slot) + b * 3, tok(from.slot) + a * 3, 3 * sizeof(int64_t),
                                cudaMemcpyDeviceToDevice, s));
@@ -405,9 +410,9 @@ void FormulaRecognizer::decode_cohort(int n, int set, std::vector<std::vector<in
         const int out = spare.back();
         spare.pop_back();
         for (size_t off : {size_t{0}, kKv}) {
-          CUDA_CHECK(cudaMemsetAsync(kv(out) + off, 0, (size_t)2 * nb * H * to * Dh * sizeof(float), s));
-          CUDA_CHECK(cudaMemcpy2DAsync(kv(out) + off, (size_t)to * Dh * sizeof(float), kv(g.kv) + off,
-                                       (size_t)len * Dh * sizeof(float), (size_t)len * Dh * sizeof(float),
+          CUDA_CHECK(cudaMemsetAsync(kv(out) + off, 0, (size_t)2 * nb * H * to * Dh * sizeof(__half), s));
+          CUDA_CHECK(cudaMemcpy2DAsync(kv(out) + off, (size_t)to * Dh * sizeof(__half), kv(g.kv) + off,
+                                       (size_t)len * Dh * sizeof(__half), (size_t)len * Dh * sizeof(__half),
                                        (size_t)2 * nb * H, cudaMemcpyDeviceToDevice, s));
         }
         spare.push_back(g.kv);
