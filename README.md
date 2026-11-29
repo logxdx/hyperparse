@@ -42,8 +42,9 @@ doesn't already have good text, and no Python on the hot path.
 - **CLI**: `hyperparse doc.pdf --md doc.md --out pages.jsonl`
 - **HTTP server**: `hyperparse_server`, with a queue, streaming (NDJSON), Prometheus metrics,
   health checks and its API docs at `GET /docs`
-- **Web UI**: open the server in a browser (`/` or `/ui`): drop a PDF, watch its pages stream in,
-  read the rendered Markdown (tables, math) or the JSON, copy or download it
+- **Web UI**: open the server in a browser (`/` or `/ui`): drop a PDF, see it beside the output,
+  watch its pages stream in, read the rendered Markdown (tables, math) or the JSON with the PDF
+  scrolled in sync page by page, copy or download it
 
 Measured on an RTX 4050 Laptop GPU (6 GB):
 
