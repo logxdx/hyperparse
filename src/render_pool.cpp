@@ -11,6 +11,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <fcntl.h>
@@ -337,6 +338,7 @@ void RenderPool::worker_main(int index) {
     uint32_t gen = 0;
     std::vector<uint8_t> bytes;
     std::unique_ptr<PdfRaster> raster;
+    std::unordered_map<int, int> turns;  // page -> upright_turn (turned in `raster` when nonzero)
   };
   std::vector<OpenDoc> open;
   std::vector<uint8_t> meta;
@@ -396,15 +398,30 @@ void RenderPool::worker_main(int index) {
       }
       if (fd >= 0 && off == o.bytes.size()) o.raster = std::make_unique<PdfRaster>(o.bytes.data(), o.bytes.size());
     }
-    const PdfRaster *raster = open.back().raster.get();
+    OpenDoc &cur = open.back();
+    const PdfRaster *raster = cur.raster.get();
 
     Done d{j.page, j.slot, 0, 0, kRenderFailed, kNative, j.gen, 0, 0.f, 0.f, 0.f};
     if (raster && raster->ok()) {
       auto t = Clock::now();
       // LayoutNet units first: PDFium reports character boxes differently after extraction.
       tn::PageUnits units;
-      if (j.tables) units = tn::native_units_doc(raster->doc(), j.page);
-      PageText pt = extract_page_text(raster->doc(), j.page);
+      PageText pt;
+      auto read_page = [&] {
+        if (j.tables) units = tn::native_units_doc(raster->doc(), j.page);
+        pt = extract_page_text(raster->doc(), j.page);
+      };
+      read_page();
+      // Text running sideways or upside down as displayed (a landscape table on a portrait
+      // page, a /Rotate on upright content): read the page again, turned upright, from a fresh
+      // copy of the document (character boxes, see above), with every page turned so far.
+      if (auto [turn, fresh] = cur.turns.try_emplace(j.page, 0); fresh && (turn->second = upright_turn(pt))) {
+        cur.raster = std::make_unique<PdfRaster>(cur.bytes.data(), cur.bytes.size());
+        raster = cur.raster.get();
+        for (const auto &[pg, cw] : cur.turns) turn_page(raster->doc(), pg, cw);
+        read_page();
+      }
+      d.turn = cur.turns[j.page];
       Route rt = route_page(pt);
       if (j.force == 1 && rt.kind != kFullOcr) { rt.kind = kFullOcr; rt.reasons = 0; }
       if (j.force == 2) { rt.kind = kNative; rt.regions.clear(); }
