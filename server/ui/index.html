@@ -114,6 +114,13 @@ section.out { display: flex; flex-direction: column; min-height: 0; }
 .md .math-display { overflow-x: auto; margin: 12px 0; text-align: center; }
 .md .math-raw { font-family: ui-monospace, monospace; background: var(--code); padding: 1px 5px; border-radius: 4px; }
 .md .fail { color: var(--err); }
+.md img.xpic { display: block; max-width: 100%; margin: 12px 0; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+.gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; }
+.gallery figure { margin: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--panel); }
+.gallery .thumb { background: #fff; display: flex; align-items: center; justify-content: center; height: 170px; padding: 6px; }
+.gallery img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.gallery figcaption { display: flex; justify-content: space-between; gap: 8px; padding: 6px 10px; font-size: 12px; color: var(--muted); }
+.gallery figcaption a { color: var(--accent); text-decoration: none; }
 </style>
 </head>
 <body>
@@ -148,6 +155,16 @@ section.out { display: flex; flex-direction: column; min-height: 0; }
       <label>Reading order
         <select id="order"><option value="1" selected>OrderNet</option><option value="0">XY-cut</option></select>
       </label>
+      <label title="Save layout regions as images: pictures (incl. charts), chemical structures and stamps; tables; formulas">Extract as images
+        <select id="extract">
+          <option value="" selected>none</option>
+          <option value="images">pictures</option>
+          <option value="tables">tables</option>
+          <option value="formulas">formulas</option>
+          <option value="images,tables">pictures + tables</option>
+          <option value="all">all three</option>
+        </select>
+      </label>
       <button id="go" class="primary" disabled>Parse</button>
     </div>
     <div class="card opts">
@@ -175,6 +192,7 @@ section.out { display: flex; flex-direction: column; min-height: 0; }
       <button class="tab active" data-tab="preview">Preview</button>
       <button class="tab" data-tab="markdown">Markdown</button>
       <button class="tab" data-tab="json">JSON</button>
+      <button class="tab" data-tab="images" id="tab-images" hidden>Images</button>
       <span class="spacer"></span>
       <label class="chk off" title="Show the uploaded PDF beside the output"><input type="checkbox" id="showpdf" checked disabled> PDF</label>
       <label class="chk off" title="Scroll the PDF and the output together, page by page"><input type="checkbox" id="sync" checked disabled> Sync scroll</label>
@@ -288,6 +306,7 @@ $("go").addEventListener("click", async () => {
   setMsg("uploading…"); updateStats(); render();
   const q = new URLSearchParams({ ocr: $("ocr").value, dpi: $("dpi").value, formulas: $("formulas").value,
                                   tables: $("tables").value, order: $("order").value });
+  if ($("extract").value) q.set("extract", $("extract").value);
   let timer = setInterval(updateStats, 250);
   try {
     const resp = await fetch("/parse/stream?" + q, { method: "POST", headers: { "Content-Type": "application/pdf" }, body: state.file });
@@ -344,13 +363,40 @@ const ordered = () => state.pages.filter(Boolean).sort((a, b) => a.page - b.page
 const pageMarkdown = (p) => p.event === "page_error" || p.error
   ? `<!-- page ${p.page + 1}: failed: ${p.error} -->` : `<!-- page ${p.page + 1} -->\n\n${p.markdown || ""}`;
 function documentMarkdown() { return ordered().map(pageMarkdown).join("\n\n"); }
-function documentJson() {
-  const pages = ordered().map(({ event, ...p }) => p);
+function documentJson(forView = false) {
+  const pages = ordered().map(({ event, ...p }) => !forView || !p.images ? p
+    : { ...p, images: p.images.map(({ png_base64, ...im }) => ({ ...im, png_base64: `<${png_base64.length} base64 characters>` })) });
   return JSON.stringify({ pages, stats: state.stats }, null, 2);
+}
+// Extracted images of the parsed pages: file name -> data URI (the stream carries them as base64).
+function imageMap() {
+  const m = new Map();
+  for (const p of ordered()) for (const im of p.images || []) m.set(im.file, "data:image/png;base64," + im.png_base64);
+  return m;
+}
+let images = new Map();
+function renderGallery(view, pages) {
+  view.className = "";
+  const g = document.createElement("div"); g.className = "gallery";
+  for (const p of pages)
+    for (const im of p.images || []) {
+      const f = document.createElement("figure"); f.dataset.page = p.page;
+      const t = document.createElement("div"); t.className = "thumb";
+      const img = document.createElement("img"); img.src = images.get(im.file); img.alt = im.kind; img.loading = "lazy";
+      t.appendChild(img);
+      const c = document.createElement("figcaption");
+      const a = document.createElement("a"); a.href = img.src; a.download = im.file; a.textContent = "download";
+      c.append(`p${p.page + 1} · ${im.kind} · ${im.w}×${im.h}`, a);
+      f.append(t, c); g.appendChild(f);
+    }
+  if (!g.children.length) g.innerHTML = '<div class="empty">No images extracted (choose "Extract as images" and parse again).</div>';
+  view.replaceChildren(g);
 }
 function render() {
   const view = $("view");
   const pages = ordered();
+  images = imageMap();
+  $("tab-images").hidden = !images.size && state.tab !== "images";
   if (!pages.length) {
     view.className = "";
     view.innerHTML = `<div class="empty">${state.running ? "waiting for the first page…" : "Parsed pages appear here as they finish."}</div>`;
@@ -365,7 +411,8 @@ function render() {
     }));
     return;
   }
-  if (state.tab === "json") { view.className = "mono"; view.textContent = documentJson(); return; }
+  if (state.tab === "json") { view.className = "mono"; view.textContent = documentJson(true); return; }
+  if (state.tab === "images") return renderGallery(view, pages);
   view.className = "";
   const root = document.createElement("div"); root.className = "md";
   for (const p of pages) {
@@ -539,6 +586,8 @@ function inline(s) {
        // (so "2.0*×*" is an italic ×, "a * b * c" stays literal).
        .replace(/\*(\S(?:[^*\n]*?\S)?)\*/g, "<em>$1</em>")
        .replace(/~~([^~]+)~~/g, "<del>$1</del>")
+       .replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (m, alt, src) =>  // extracted images only, never remote
+         images.has(src) ? `<img class="xpic" alt="${alt}" src="${images.get(src)}">` : m)
        .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" rel="noopener noreferrer" target="_blank">$1</a>');
   return s.replace(/\u0000(\d+)\u0000/g, (_, i) => slots[+i]);
 }

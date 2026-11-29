@@ -113,8 +113,8 @@ bool read_parse_request(const drogon::HttpRequestPtr &req, const ServerContext &
                         const Callback &cb) {
   // Unknown parameters are rejected, not ignored: a typo such as ?ocr_mode=all
   // would otherwise silently run with defaults.
-  static const std::set<std::string> kParseParams = {"ocr", "dpi", "formulas", "tables", "order", "markdown", "format"};
-  static const std::set<std::string> kStreamParams = {"ocr", "dpi", "formulas", "tables", "order", "markdown"};
+  static const std::set<std::string> kParseParams = {"ocr", "dpi", "formulas", "tables", "order", "markdown", "format", "extract"};
+  static const std::set<std::string> kStreamParams = {"ocr", "dpi", "formulas", "tables", "order", "markdown", "extract"};
   const auto &allowed = stream ? kStreamParams : kParseParams;
   const auto params = query_params(req);
   for (const auto &[k, v] : params)
@@ -147,6 +147,13 @@ bool read_parse_request(const drogon::HttpRequestPtr &req, const ServerContext &
     return reply_400(cb, "INVALID_PARAMETER", "order must be 0/1/true/false"), false;
   if (const auto &v = param("markdown"); !v.empty() && !parse_bool(v, out.with_markdown))
     return reply_400(cb, "INVALID_PARAMETER", "markdown must be 0/1/true/false"), false;
+  if (const auto &v = param("extract"); !v.empty()) {
+    try {
+      out.opt.extract = parse_extract(v);
+    } catch (const std::invalid_argument &e) {
+      return reply_400(cb, "INVALID_PARAMETER", std::string(e.what()).substr(0, 300)), false;
+    }
+  }
   if (const auto &v = param("format"); !v.empty()) {
     if (v != "json" && v != "markdown")
       return reply_400(cb, "INVALID_PARAMETER", "format must be json or markdown"), false;

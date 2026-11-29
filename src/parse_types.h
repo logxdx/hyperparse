@@ -8,6 +8,7 @@
 
 #include "assemble.h"
 #include "dfine_layout.h"
+#include "extract.h"
 #include "text_layer.h"
 
 namespace hp {
@@ -33,6 +34,11 @@ struct ParseOptions {
   // Reading order and Markdown blocks from OrderNet (if the engine loaded it); otherwise XY-cut over
   // the layout regions and hp's region renderer.
   bool ordernet = true;
+  // Layout regions saved as images (extract.h: parse_extract("images,tables,formulas") etc.); 0 = none.
+  // Text-only pages then render at least at tables_dpi, as with tables.
+  ExtractMask extract = 0;
+  // Prefix of the Markdown image links (e.g. "doc_images/"): the link target is prefix + file name.
+  std::string extract_link_prefix;
   // Reject documents with more pages than this (PageLimitError) before any page
   // is rendered. 0 = no limit.
   int max_pages = 0;
@@ -56,6 +62,16 @@ struct PageLimitError : std::invalid_argument {
   int pages, limit;
 };
 
+// One extracted layout region (ParseOptions::extract): its crop of the page as rendered, upright.
+struct ExtractedImage {
+  int layout_index = -1;          // into PageResult::layout
+  int cls = 0;                    // D-FINE class
+  float x0 = 0, y0 = 0, x1 = 0, y1 = 0;  // page px, as the layout boxes
+  int w = 0, h = 0;               // image size
+  std::string name;               // file name, "p<page>-<kind>-<n>.png" (1-based)
+  std::string png;                // the PNG bytes
+};
+
 struct PageResult {
   int page = 0;  // 0-based
   bool ok = false;
@@ -76,6 +92,7 @@ struct PageResult {
   std::vector<PageFormula> formulas; // LaTeX per display-formula layout box
   std::vector<int> reading_order;    // indices into `lines`
   std::vector<PageTable> tables;    // grids found in Table layout regions
+  std::vector<ExtractedImage> images;  // ParseOptions::extract
   std::string markdown;
 
   int det_boxes = 0, rec_boxes = 0;

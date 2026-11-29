@@ -388,6 +388,7 @@ std::string render_markdown(const pipeline::OcrPipelineResult &res,
                    "block" + std::to_string(bid) + ".png";
       const std::string caption = gather(li);
       const std::string src = resolver ? resolver(a) : a.rel_path;
+      if (src.empty()) continue;  // the caller has no image for it (hp: not extracted)
       parts.push_back("![" + escape_md_link_text(caption) + "](" + src + ")");
       if (assets_out) assets_out->push_back(std::move(a));
       continue;

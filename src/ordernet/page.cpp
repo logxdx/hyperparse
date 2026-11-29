@@ -74,7 +74,7 @@ void sort_geometric(std::vector<int> &idx, const std::vector<PageLine> &lines) {
 
 PageOrder order_page(OrderNet &net, cudaStream_t stream, int w, int h, const std::vector<LayoutBox> &layout,
                      const std::vector<PageLine> &lines, const std::vector<PageFormula> &formulas,
-                     const std::vector<PageTable> &tables) {
+                     const std::vector<PageTable> &tables, const std::vector<std::pair<int, std::string>> &images) {
   PageOrder out;
   const int n_lines = static_cast<int>(lines.size());
   // What each page line becomes: kept (its index in `in`), furniture, or part of a region.
@@ -93,8 +93,8 @@ PageOrder order_page(OrderNet &net, cudaStream_t stream, int w, int h, const std
   struct Region {
     Line line;
     std::vector<int> members;
-    std::string payload;  // table HTML / Markdown that replaces the placeholder
-    bool table = false;
+    std::string payload;  // table HTML / Markdown, or an image link, that replaces the placeholder
+    bool table = false;   // payload replaces the placeholder (tables and images)
   };
   std::vector<Region> regions;
   auto take_region = [&](const LayoutBox &r) {
@@ -138,6 +138,14 @@ PageOrder order_page(OrderNet &net, cudaStream_t stream, int w, int h, const std
       return true;
     });
     regions.push_back({{{r.x0, r.y0, r.x1, r.y1}, "TBLHOLD" + std::to_string(k) + "X"}, std::move(m), payload, true});
+  }
+  // Extracted images: a region of their own, the link in place of their inside text.
+  for (size_t k = 0; k < images.size(); ++k) {
+    const auto &[li, md] = images[k];
+    if (li < 0 || li >= static_cast<int>(layout.size())) continue;
+    const LayoutBox &r = layout[li];
+    std::vector<int> m = take_region(r);
+    regions.push_back({{{r.x0, r.y0, r.x1, r.y1}, "IMGHOLD" + std::to_string(k) + "X"}, std::move(m), md, true});
   }
 
   // OrderNet input: kept lines in page order, then the region lines.

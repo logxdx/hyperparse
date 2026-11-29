@@ -38,6 +38,12 @@ doesn't already have good text, and no Python on the hot path.
   inside the Markdown, cleaned up as liteparse does (currency symbols onto their numbers, wrapped
   rows folded, group headers spanned, header bands above the table joined); `--no-tables` falls
   back to pipe tables built from the text's geometry
+- **Images**: `--extract images,tables,formulas` (or `all`, or layout class names such as
+  `code-block`) saves those regions as PNG crops of the page (`--extract-dir`, default
+  `<name>_images/`). Pictures (photos, charts, diagrams), chemical structures and stamps appear in
+  the Markdown as `![picture](file)` where they stand, their inside text left out of the prose;
+  tables and formulas keep their HTML / LaTeX. On the server: `extract=`, with the PNGs as base64 in
+  the JSON (inline data URIs with `format=markdown`)
 - **Markdown**: per page and for the whole document
 - **CLI**: `hyperparse doc.pdf --md doc.md --out pages.jsonl`
 - **HTTP server**: `hyperparse_server`, with a queue, streaming (NDJSON), Prometheus metrics,

@@ -53,6 +53,7 @@ struct PageJobOptions {
   int force = 0;      // 0 = route each page, 1 = OCR every page, 2 = never OCR
   bool tables = false;  // build LayoutNet text units (tablenet/units.h) after the page meta
   int tables_dpi = 0;   // with tables: text-only pages render at least this DPI (LayoutNet's rules / image)
+  bool extract = false;  // regions are saved as images: text-only pages render at least tables_dpi too
 };
 
 class RenderPool {

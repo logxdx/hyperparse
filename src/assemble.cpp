@@ -133,7 +133,7 @@ std::vector<PageLine> merge_into_lines(const std::vector<PageLine> &in, const st
 AssembledPage assemble_page(int page_index, int w, int h, const std::vector<LayoutBox> &layout_in,
                             const std::vector<PageLine> &items, std::vector<PageLine> lines,
                             const std::vector<PageFormula> &formulas, const std::vector<ModelTable> &model_tables,
-                            on::OrderNet *ordernet, void *stream) {
+                            on::OrderNet *ordernet, void *stream, const std::vector<ImageLink> &images) {
   AssembledPage page;
   // ── layout in the PP vocabulary ──
   struct L { LayoutBox b; int cls; int src; };
@@ -182,7 +182,7 @@ AssembledPage assemble_page(int page_index, int w, int h, const std::vector<Layo
   hp::core::pipeline::OcrPipelineResult res;
   res.image_width = w;
   res.image_height = h;
-  std::vector<int> src_to_new(layout_in.size(), -1);
+  std::vector<int> src_to_new(layout_in.size(), -1), new_to_src;
   for (size_t i = 0; i < lay.size(); ++i) {
     hp::core::layout::LayoutBox b;
     b.class_id = lay[i].cls;
@@ -190,6 +190,7 @@ AssembledPage assemble_page(int page_index, int w, int h, const std::vector<Layo
     b.box = quad(lay[i].b.x0, lay[i].b.y0, lay[i].b.x1, lay[i].b.y1);
     res.layout.push_back(b);
     if (lay[i].src >= 0) src_to_new[lay[i].src] = static_cast<int>(i);
+    new_to_src.push_back(lay[i].src);
   }
   for (const auto &ln : lines) {
     hp::core::OCRResultItem it;
@@ -266,8 +267,10 @@ AssembledPage assemble_page(int page_index, int w, int h, const std::vector<Layo
   // OrderNet: reading order and blocks over the page's lines (ordernet/page.h). Without it, or on a
   // page it cannot take (under 2 or over 2048 lines), XY-cut over the regions and the region renderer.
   if (ordernet) {
+    std::vector<std::pair<int, std::string>> image_md;
+    for (const ImageLink &l : images) image_md.push_back({l.layout_index, "![" + l.kind + "](" + l.target + ")"});
     on::PageOrder po = on::order_page(*ordernet, static_cast<cudaStream_t>(stream), w, h, layout_in, lines, formulas,
-                                      page.tables);
+                                      page.tables, image_md);
     if (po.ok) {
       page.markdown = std::move(po.markdown);
       page.order = std::move(po.order);
@@ -277,7 +280,16 @@ AssembledPage assemble_page(int page_index, int w, int h, const std::vector<Layo
     }
   }
   hp::core::pipeline::maybe_assign_reading_order(true, res.results, res.layout, res.reading_order);
-  page.markdown = hp::core::markdown::render_markdown(res);
+  // Image regions: a link to the extracted file, or nothing (no file was written).
+  hp::core::markdown::MarkdownOptions mo;
+  for (const ImageLink &l : images)
+    if (l.kind == "stamp") mo.ignore_labels.erase("seal");  // a seal is furniture unless extracted
+  page.markdown = hp::core::markdown::render_markdown(res, mo, nullptr, [&](const hp::core::markdown::MarkdownAsset &a) {
+    const int src = a.layout_index >= 0 && a.layout_index < static_cast<int>(new_to_src.size()) ? new_to_src[a.layout_index] : -1;
+    for (const ImageLink &l : images)
+      if (l.layout_index == src) return l.target;
+    return std::string();
+  });
   merge_adjacent_emphasis(page.markdown);
   page.order = res.reading_order;
   page.lines = std::move(lines);

@@ -88,6 +88,7 @@ string(REGEX REPLACE "[^;]* ([0-9]+)" "\\1" _trt_ver "${_trt_ver}")
 string(REPLACE ";" "." _trt_ver "${_trt_ver}")
 message(STATUS "TensorRT: ${NVINFER} (headers ${_trt_ver} in ${TRT_INCLUDE_DIR})")
 
+find_package(ZLIB REQUIRED)  # PNG encoding of extracted regions (extract.cpp)
 find_package(CURL REQUIRED)  # headers only: libcurl is dlopen'ed for model downloads
 
 # PDFium: run-llama's fork (chromium/8058): the stock API plus per-char char codes
@@ -162,6 +163,7 @@ add_library(hp_core STATIC
   src/ocr_stage.cpp
   src/page_pipeline.cpp
   src/page_json.cpp
+  src/extract.cpp
   src/engine_build.cpp
   src/model_store.cpp
   src/engine.cpp)
@@ -176,7 +178,7 @@ set_source_files_properties(src/tex_math/tex_math.cpp src/tex_math/structures.cp
   PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 target_include_directories(hp_core SYSTEM PUBLIC ${TRT_INCLUDE_DIR} ${PDFIUM_DIR}/include ${JSON_INCLUDE_DIR})
 target_include_directories(hp_core SYSTEM PRIVATE ${CURL_INCLUDE_DIRS})
-target_link_libraries(hp_core PUBLIC CUDA::cudart_static ${NVINFER} ${NVONNXPARSER} ${PDFIUM_DIR}/lib/libpdfium.so ${CMAKE_DL_LIBS})
+target_link_libraries(hp_core PUBLIC CUDA::cudart_static ${NVINFER} ${NVONNXPARSER} ${PDFIUM_DIR}/lib/libpdfium.so ZLIB::ZLIB ${CMAKE_DL_LIBS})
 target_compile_options(hp_core PRIVATE
   $<$<COMPILE_LANGUAGE:CXX>:-O3 -march=native -Wall -Wextra>
   $<$<COMPILE_LANGUAGE:CUDA>:-O3 --use_fast_math>)

@@ -65,7 +65,18 @@ drogon::HttpResponsePtr markdown_response(const std::vector<PageResult> &pages) 
   std::string md;
   for (const auto &p : pages) {
     md += "<!-- page " + std::to_string(p.page + 1);
-    md += p.ok ? " -->\n\n" + p.markdown : ": failed: " + p.error + " -->";
+    if (p.ok) {
+      // Extracted pictures inline (data URIs): a Markdown answer has nowhere else to put them.
+      std::string body = p.markdown;
+      for (const ExtractedImage &im : p.images) {
+        const std::string link = "](" + im.name + ")";
+        if (const size_t at = body.find(link); at != std::string::npos)
+          body.replace(at, link.size(), "](data:image/png;base64," + base64(im.png) + ")");
+      }
+      md += " -->\n\n" + body;
+    } else {
+      md += ": failed: " + p.error + " -->";
+    }
     md += "\n\n";
   }
   auto resp = drogon::HttpResponse::newHttpResponse();
@@ -90,7 +101,7 @@ void parse_job(ServerContext &ctx, ParseRequest &pr, const JobStart &js, const C
   if (pr.markdown_only) return cb(markdown_response(pages));
 
   nlohmann::json out = {{"pages", nlohmann::json::array()}, {"stats", stats_json(stats, js)}};
-  for (const auto &p : pages) out["pages"].push_back(page_to_json(p, pr.with_markdown));
+  for (const auto &p : pages) out["pages"].push_back(page_to_json(p, pr.with_markdown, pr.opt.extract != 0));
   cb(json_response(out));
 }
 
@@ -127,7 +138,7 @@ void stream_job(ServerContext &ctx, ParseRequest &pr, NdjsonStream &out, const J
       if (!out.send_line({{"event", "meta"}, {"pages", pages}, {"queue_ms", js.queue_ms}})) throw ClientGone();
     };
     const ParseStats s = run_parse(ctx, pr, [&](PageResult &&p) {
-      nlohmann::json j = page_to_json(p, pr.with_markdown);
+      nlohmann::json j = page_to_json(p, pr.with_markdown, pr.opt.extract != 0);
       j["event"] = p.ok ? "page" : "page_error";
       // A client that stops reading aborts the parse at the next page, freeing
       // the engine for the queue.

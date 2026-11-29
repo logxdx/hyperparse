@@ -76,6 +76,12 @@ std::string api_docs(const ServerConfig &cfg, const std::string &base) {
        "    markdown=0|1         include each page's \"markdown\" field (1)\n"
        "    format=json|markdown  /parse only: markdown answers the whole document\n"
        "                          as text/markdown\n"
+       "    extract=LIST          save layout regions as PNG: images (pictures, charts, chemical\n"
+       "                          structures, stamps), tables, formulas, all, or class names\n"
+       "                          (code-block, title, ...), comma-separated. Each page gets\n"
+       "                          \"images\": [{\"kind\", \"bbox\", \"w\", \"h\", \"file\", \"png_base64\"}];\n"
+       "                          pictures appear in the Markdown as ![picture](<file>)\n"
+       "                          (format=markdown: inline data: URIs)\n"
        "  Unknown or invalid parameters are rejected with 400.\n\n";
   d += "  POST /parse answers {\"pages\": [...], \"stats\": {...}}, pages in page order:\n"
        "    {\"page\": 0, \"w\": .., \"h\": .., \"route\": \"native|partial|full_ocr\",\n"

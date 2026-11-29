@@ -58,6 +58,8 @@ struct PageWork {
   std::vector<PageLine> items;                // native + OCR items, before line merging
   std::vector<std::vector<uint8_t>> crop_px;  // display-formula crops (packed BGR), copied out of the slot
   std::vector<std::array<int, 3>> crop_meta;  // {layout index, w, h}
+  std::vector<std::vector<uint8_t>> ext_px;   // extracted regions (ParseOptions::extract), packed BGR
+  std::vector<std::array<int, 3>> ext_meta;   // {layout index, w, h}
   // LayoutNet (tables on): the worker's text-layer units, and for pages with a Table region the
   // render in grey (copied out of the slot), for ruling lines and the image branch
   tn::PageUnits units;
@@ -152,6 +154,29 @@ void copy_formula_crops_dev(const uint8_t *page_dev, int w, int h, PageWork &pw)
   }
 }
 
+// The regions of `mask`'s classes, from the page in host memory or (`dev`) on the GPU, as
+// copy_formula_crops: packed BGR, upright (the page as parsed).
+void copy_extract_crops(const uint8_t *page, bool dev, int w, int h, ExtractMask mask, PageWork &pw) {
+  const auto &boxes = pw.result.layout;
+  for (size_t i = 0; i < boxes.size(); ++i) {
+    const auto &b = boxes[i];
+    if (!(mask >> b.cls & 1u)) continue;
+    const int x0 = std::clamp(static_cast<int>(b.x0), 0, w - 1), y0 = std::clamp(static_cast<int>(b.y0), 0, h - 1);
+    const int x1 = std::clamp(static_cast<int>(std::ceil(b.x1)), x0 + 1, w);
+    const int y1 = std::clamp(static_cast<int>(std::ceil(b.y1)), y0 + 1, h);
+    const size_t row = static_cast<size_t>(x1 - x0) * 3;
+    std::vector<uint8_t> px(row * (y1 - y0));
+    const uint8_t *src = page + (static_cast<size_t>(y0) * w + x0) * 3;
+    if (dev)
+      CUDA_CHECK(cudaMemcpy2D(px.data(), row, src, static_cast<size_t>(w) * 3, row, static_cast<size_t>(y1 - y0),
+                              cudaMemcpyDeviceToHost));
+    else
+      for (int y = y0; y < y1; ++y) std::memcpy(px.data() + (y - y0) * row, src + static_cast<size_t>(y - y0) * w * 3, row);
+    pw.ext_px.push_back(std::move(px));
+    pw.ext_meta.push_back({static_cast<int>(i), x1 - x0, y1 - y0});
+  }
+}
+
 // ── per-document state ──────────────────────────────────────────────────────
 
 // One document in flight. It lives on its parse() caller's stack; the pipeline
@@ -161,6 +186,8 @@ struct Doc {
   const PageSink *sink = nullptr;
   PageJobOptions job_opt;
   bool formulas = false, ordernet = false;
+  ExtractMask extract = 0;          // ParseOptions::extract
+  std::string extract_prefix;       // ParseOptions::extract_link_prefix
   RenderPool::DocRef ref;
   int n_pages = 0;
 
@@ -239,6 +266,9 @@ class PagePipeline::Impl {
     doc.job_opt.tables_dpi = opt.tables_dpi;
     doc.formulas = opt.formulas && m_.has_formula();
     doc.ordernet = opt.ordernet && m_.has_ordernet();
+    doc.extract = opt.extract;
+    doc.extract_prefix = opt.extract_link_prefix;
+    doc.job_opt.extract = opt.extract != 0;
     doc.received.assign(n, 0);
     doc.gpu_left = n;
     doc.unfinished.store(n + 1);
@@ -824,6 +854,9 @@ class PagePipeline::Impl {
       if (w.rot_dev) copy_formula_crops_dev(lane.page.get(), job.done.w, job.done.h, w);
       else copy_formula_crops(pool_.pixels(job.done.slot), job.done.w, job.done.h, w);
     }
+    if (live && doc.extract)
+      copy_extract_crops(w.rot_dev ? lane.page.get() : pool_.pixels(job.done.slot), w.rot_dev, job.done.w, job.done.h,
+                         doc.extract, w);
     if (live && doc.job_opt.tables && has_table_region(w.result.layout)) w.grey = grey_page(lane_index, job.done.w, job.done.h);
     w.result.ms.gpu = ms_since(job.t0);
     job.busy = false;
@@ -994,10 +1027,32 @@ class PagePipeline::Impl {
         ++st.table_pages;
         st.model_tables += static_cast<int>(model_tables.size());
       }
+      // Extracted regions: PNG per crop, named p<page>-<kind>-<n>.png; the image classes become
+      // Markdown links where they stand.
+      std::vector<ImageLink> links;
+      if (!w.ext_px.empty()) {
+        std::vector<int> n_kind(kDfineLabels.size(), 0);
+        std::vector<size_t> by_pos(w.ext_px.size());  // numbered top to bottom, then left to right
+        for (size_t k = 0; k < by_pos.size(); ++k) by_pos[k] = k;
+        std::stable_sort(by_pos.begin(), by_pos.end(), [&](size_t a, size_t b) {
+          const LayoutBox &p = r.layout[w.ext_meta[a][0]], &q = r.layout[w.ext_meta[b][0]];
+          return p.y0 != q.y0 ? p.y0 < q.y0 : p.x0 < q.x0;
+        });
+        for (const size_t k : by_pos) {
+          const auto [li, cw, ch] = w.ext_meta[k];
+          const LayoutBox &b = r.layout[li];
+          ExtractedImage im{li, b.cls, b.x0, b.y0, b.x1, b.y1, cw, ch, {}, {}};
+          im.name = "p" + std::to_string(r.page + 1) + "-" + extract_kind(b.cls) + "-" + std::to_string(++n_kind[b.cls]) + ".png";
+          im.png = encode_png_bgr(w.ext_px[k].data(), cw, ch, static_cast<size_t>(cw) * 3);
+          if (is_image_class(b.cls)) links.push_back({li, d.extract_prefix + im.name, extract_kind(b.cls)});
+          r.images.push_back(std::move(im));
+        }
+        w.ext_px.clear();
+      }
       const auto t = Clock::now();
       AssembledPage page = assemble_page(r.page, r.width, r.height, r.layout, w.items, merge_into_lines(w.items, &r.layout),
                                          r.formulas, model_tables, d.ordernet ? &m_.ordernet() : nullptr,
-                                         m_.order_stream());
+                                         m_.order_stream(), links);
       const double ams = ms_since(t);
       st.assemble_ms += ams;
       if (page.ordered_by_model) ++st.order_pages, st.order_ms += ams;
@@ -1011,6 +1066,7 @@ class PagePipeline::Impl {
         for (LayoutBox &b : r.layout) box_to_original(b.x0, b.y0, b.x1, b.y1, w.rot, W0, H0);
         for (PageLine &l : r.lines) box_to_original(l.x0, l.y0, l.x1, l.y1, w.rot, W0, H0);
         for (RectF &q : r.ocr_regions) box_to_original(q.x0, q.y0, q.x1, q.y1, w.rot, W0, H0);
+        for (ExtractedImage &q : r.images) box_to_original(q.x0, q.y0, q.x1, q.y1, w.rot, W0, H0);
         r.width = w.w0, r.height = w.h0, r.rotation = w.rot;
       }
     }

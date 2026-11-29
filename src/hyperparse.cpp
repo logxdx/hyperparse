@@ -9,6 +9,7 @@
 #include <clocale>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <stdexcept>
@@ -20,6 +21,8 @@
 #include "page_json.h"
 
 namespace {
+
+namespace fs = std::filesystem;
 
 constexpr const char *kUsage =
     "usage: hyperparse <in.pdf> [options]\n"
@@ -41,6 +44,11 @@ constexpr const char *kUsage =
     "  --no-tables            table cells from geometry instead of the LayoutNet model\n"
     "  --tables-dpi N         text-only pages with tables render at N DPI for LayoutNet (150)\n"
     "  --no-ordernet          reading order by XY-cut instead of the OrderNet model\n"
+    "  --extract LIST         save layout regions as PNG: images (pictures, charts, chemical\n"
+    "                         structures, stamps), tables, formulas, all, or class names\n"
+    "                         (code-block, title, ...); comma-separated. Images are linked in\n"
+    "                         the Markdown where they stand; tables / formulas keep their text\n"
+    "  --extract-dir DIR      where the PNGs go (default: <md or out or pdf name>_images/)\n"
     "  --tables-precision P   LayoutNet engine: fp16 (default) | int8\n"
     "  --order-precision P    OrderNet engine: fp16 (default) | int8\n"
     "  --rec budget|bucket    text-recognition batching (budget)\n"
@@ -72,7 +80,7 @@ int to_int(const std::string &flag, const std::string &v) {
 }
 
 struct Args {
-  std::string pdf, out, md;
+  std::string pdf, out, md, extract_dir;
   hp::EngineConfig engine;
   hp::ParseOptions parse;
   bool warmup = true;
@@ -109,6 +117,8 @@ Args parse_args(int argc, char **argv) {
       (k == "--tables-precision" ? a.engine.models.tables_precision : a.engine.models.order_precision) = v;
     }
     else if (k == "--tables-dpi") a.parse.tables_dpi = to_int(k, next());
+    else if (k == "--extract") a.parse.extract = hp::parse_extract(next());
+    else if (k == "--extract-dir") a.extract_dir = next();
     else if (k == "--no-warmup") a.warmup = false;
     else if (k == "--prepare-models") a.prepare_only = true;
     else if (k == "--ocr-model" || k == "--det-model" || k == "--rec-model") {
@@ -200,6 +210,19 @@ int main(int argc, char **argv) try {
                  m.warmup_mib);
   }
 
+  // Extracted regions: PNG files in one folder; the Markdown links them relative to the .md file.
+  fs::path ext_dir;
+  int n_images = 0;
+  if (a.parse.extract) {
+    if (!a.extract_dir.empty()) ext_dir = a.extract_dir;
+    else {
+      const fs::path base = !a.md.empty() ? fs::path(a.md) : !a.out.empty() ? fs::path(a.out) : fs::path(a.pdf).filename();
+      ext_dir = base.parent_path() / (base.stem().string() + "_images");
+    }
+    fs::create_directories(ext_dir);
+    const fs::path md_dir = fs::absolute(a.md.empty() ? fs::path(".") : fs::path(a.md).parent_path());
+    a.parse.extract_link_prefix = fs::absolute(ext_dir).lexically_normal().lexically_relative(md_dir.lexically_normal()).generic_string() + "/";
+  }
   std::ofstream out;
   if (!a.out.empty()) out.open(a.out);
   std::vector<std::string> md_pages;
@@ -212,8 +235,15 @@ int main(int argc, char **argv) try {
       if (md_pages.size() <= static_cast<size_t>(p.page)) md_pages.resize(p.page + 1);
       md_pages[p.page] = std::move(p.markdown);
     }
+    for (const hp::ExtractedImage &im : p.images) {
+      std::ofstream f(ext_dir / im.name, std::ios::binary);
+      f.write(im.png.data(), static_cast<std::streamsize>(im.png.size()));
+      if (!f) throw std::runtime_error("cannot write " + (ext_dir / im.name).string());
+      ++n_images;
+    }
     if (out.is_open()) out << hp::page_to_json(p, false).dump() << '\n';
   });
+  if (a.parse.extract) std::fprintf(stderr, "%d images extracted to %s\n", n_images, ext_dir.c_str());
   if (!a.md.empty()) {
     std::ofstream md(a.md);
     for (int p = 0; p < stats.pages; ++p)

@@ -4,7 +4,7 @@ namespace hp {
 
 const char *route_name(int k) { return k == kNative ? "native" : k == kPartial ? "partial" : "full_ocr"; }
 
-nlohmann::json page_to_json(const PageResult &p, bool with_markdown) {
+nlohmann::json page_to_json(const PageResult &p, bool with_markdown, bool image_data) {
   if (!p.ok) return {{"page", p.page}, {"error", p.error}};
   nlohmann::json lay = nlohmann::json::array();
   for (const auto &b : p.layout)
@@ -41,6 +41,16 @@ nlohmann::json page_to_json(const PageResult &p, bool with_markdown) {
     tables.push_back(std::move(tj));
   }
   j["tables"] = tables;
+  if (!p.images.empty()) {
+    nlohmann::json images = nlohmann::json::array();
+    for (const ExtractedImage &im : p.images) {
+      nlohmann::json ij = {{"layout", im.layout_index}, {"cls", kDfineLabels[im.cls]}, {"kind", extract_kind(im.cls)},
+                           {"bbox", {im.x0, im.y0, im.x1, im.y1}}, {"w", im.w}, {"h", im.h}, {"file", im.name}};
+      if (image_data) ij["png_base64"] = base64(im.png);
+      images.push_back(std::move(ij));
+    }
+    j["images"] = std::move(images);
+  }
   if (with_markdown) j["markdown"] = p.markdown;
   return j;
 }

@@ -33,7 +33,7 @@ struct RenderPool::Job {
   int32_t page, slot;
   uint32_t gen;
   int32_t doc_slot;
-  int32_t ocr_dpi, force, tables, tables_dpi;
+  int32_t ocr_dpi, force, tables, tables_dpi, extract;
   uint64_t doc_len;
 };
 
@@ -204,7 +204,7 @@ RenderPool::DocRef RenderPool::set_document(int doc_slot, std::span<const uint8_
 }
 
 void RenderPool::submit(int page, int slot, const DocRef &doc, const PageJobOptions &o) {
-  const Job j{page, slot, doc.gen, doc.slot, o.ocr_dpi, o.force, o.tables ? 1 : 0, o.tables_dpi, doc.len};
+  const Job j{page, slot, doc.gen, doc.slot, o.ocr_dpi, o.force, o.tables ? 1 : 0, o.tables_dpi, o.extract ? 1 : 0, doc.len};
   SigpipeBlocker no_sigpipe;
   if (!write_full(job_w_, &j, sizeof j)) throw std::runtime_error("RenderPool: job pipe closed (supervisor died)");
 }
@@ -433,7 +433,7 @@ void RenderPool::worker_main(int index) {
       const float long_pt = std::max(std::max(pt.w_pt, pt.h_pt), 1.f);
       float dpi = rt.kind == kNative ? std::min<float>(j.ocr_dpi, opt_.canvas * 72.f / long_pt)
                                      : std::min<float>(j.ocr_dpi, opt_.ocr_max_side * 72.f / long_pt);
-      if (j.tables && rt.kind == kNative && j.tables_dpi > 0)
+      if ((j.tables || j.extract) && rt.kind == kNative && j.tables_dpi > 0)
         dpi = std::max(dpi, std::min<float>(j.tables_dpi, opt_.ocr_max_side * 72.f / long_pt));
       int w = 0, h = 0;
       raster->page_size_px(j.page, dpi, w, h);
