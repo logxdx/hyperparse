@@ -15,7 +15,7 @@ struct ModelMiB {
   double base = 380;     // CUDA context, page buffers, warm-up growth, headroom for peaks
   double layout = 454;   // two D-FINE lanes
   double det = 280;      // batch-1 plan, up to 1600 x 1600
-  double rec = 135;      // width-band profiles sharing one arena (rec_profiles.h)
+  double rec = 1050;     // one profile up to 32 x 4000 (small); tiny's is smaller, same order
   double orient = 36;
   double formula = 760;  // PP-FormulaNet-S encoder, prep, decoder step + KV buffers
   double tables = 280;   // LayoutNet

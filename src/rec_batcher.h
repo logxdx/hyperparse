@@ -33,7 +33,6 @@ namespace hp {
 
 class RecBatcher final : public TextRecognizer {
  public:
-  // Batch limits come from the plan's profiles (rec_profiles.h): <= 32 lines, <= 8192 columns.
   static constexpr int kH = 48, kMaxBatch = 32, kColumnBudget = 8192, kMaxW = 4000;
 
   bool load(const std::string &plan, const std::string &dict);
@@ -43,7 +42,7 @@ class RecBatcher final : public TextRecognizer {
   // decode waits for collect().
   void enqueue(const hp::core::GpuImage &img, std::span<const RecGroup> groups, cudaStream_t stream) override;
   [[nodiscard]] Texts collect() override;
-  int batches_run = 0, lines_run = 0;
+  int batches_run = 0, lines_run = 0, split_lines_run = 0;  // split: lines read in pieces
 
  private:
   std::unique_ptr<hp::core::engine::TrtEngine> engine_;
@@ -58,15 +57,22 @@ class RecBatcher final : public TextRecognizer {
   hp::core::CudaHostPtr<int> h_idx_;
   size_t in_cap_ = 0, rows_cap_ = 0;
 
-  // The enqueued work, for collect(). Batch lines [beg, end) index slot_out_.
+  // The enqueued work, for collect(). Batch lines [beg, end) index piece_.
   struct Batch {
-    int beg, end, W, profile;
+    int beg, end, W;
     size_t in_off, row_off;
     int T;
     bool no_cjk;
   };
   std::vector<Batch> bs_;
-  std::vector<int> slot_out_;  // packed line -> output index
+  // One packed piece: a whole line (count 1) or piece `index` of `count` of a line wider than
+  // kMaxW, covering [a, b) of its length; width = its crop width in columns (before padding).
+  struct Piece {
+    int out, index, count;
+    float a, b;
+    int width;
+  };
+  std::vector<Piece> piece_;  // packed piece -> its output line
   int n_out_ = 0;
   CudaEvent done_;
 };

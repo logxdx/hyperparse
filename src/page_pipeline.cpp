@@ -62,6 +62,7 @@ struct PageWork {
   // render in grey (copied out of the slot), for ruling lines and the image branch
   tn::PageUnits units;
   std::vector<uint8_t> grey;
+  bool rot_dev = false;  // turned on the GPU (orient.h): the host slot is not; crops come from the device
   // A scan parsed upright (orient.h): how far its content was turned clockwise, and the page's size
   // as rendered; the assembled page's coordinates are mapped back to that frame.
   int rot = 0, w0 = 0, h0 = 0;
@@ -128,6 +129,24 @@ void copy_formula_crops(const uint8_t *page, int w, int h, PageWork &pw) {
     std::vector<uint8_t> px(row * (y1 - y0));
     for (int y = y0; y < y1; ++y)
       std::memcpy(px.data() + (y - y0) * row, page + (static_cast<size_t>(y) * w + x0) * 3, row);
+    pw.crop_px.push_back(std::move(px));
+    pw.crop_meta.push_back({static_cast<int>(i), x1 - x0, y1 - y0});
+  }
+}
+
+// copy_formula_crops from the page on the GPU (a page turned there; its stream is idle here).
+void copy_formula_crops_dev(const uint8_t *page_dev, int w, int h, PageWork &pw) {
+  const auto &boxes = pw.result.layout;
+  for (size_t i = 0; i < boxes.size(); ++i) {
+    const auto &b = boxes[i];
+    if (kDfineLabels[b.cls] != "Formula") continue;
+    const int x0 = std::clamp(static_cast<int>(b.x0), 0, w - 1), y0 = std::clamp(static_cast<int>(b.y0), 0, h - 1);
+    const int x1 = std::clamp(static_cast<int>(std::ceil(b.x1)), x0 + 1, w);
+    const int y1 = std::clamp(static_cast<int>(std::ceil(b.y1)), y0 + 1, h);
+    const size_t row = static_cast<size_t>(x1 - x0) * 3;
+    std::vector<uint8_t> px(row * (y1 - y0));
+    CUDA_CHECK(cudaMemcpy2D(px.data(), row, page_dev + (static_cast<size_t>(y0) * w + x0) * 3, static_cast<size_t>(w) * 3,
+                            row, static_cast<size_t>(y1 - y0), cudaMemcpyDeviceToHost));
     pw.crop_px.push_back(std::move(px));
     pw.crop_meta.push_back({static_cast<int>(i), x1 - x0, y1 - y0});
   }
@@ -684,20 +703,25 @@ class PagePipeline::Impl {
     // reads it; an assembly thread maps the page's coordinates back. Only pages read wholly from
     // pixels: no text-layer item or box (page coordinates of the unturned page) takes part.
     job.work.w0 = d.w, job.work.h0 = d.h;
+    // The page goes to the GPU first: orientation and rotation work on the device copy (the host
+    // slot stays as rendered, so a turned page's formula crops come from the device, finish()).
+    uint8_t *page = lane.page_buffer(static_cast<size_t>(d.w) * d.h * 3);
+    CUDA_CHECK(cudaMemcpyAsync(page, pool_.pixels(d.slot), static_cast<size_t>(d.w) * d.h * 3, cudaMemcpyHostToDevice,
+                               lane.stream));
     if (m_.has_orient() && job.rt.kind == kFullOcr && job.rt.rec_boxes.empty() &&
         std::none_of(job.pt.items.begin(), job.pt.items.end(), [](const TextItem &it) { return !it.dropped; })) {
       // On the lane stream: the OCR stream may still hold the previous page's rec.
-      const OrientResult o = m_.orient().classify(pool_.pixels(d.slot), d.w, d.h, lane.stream);
+      const OrientResult o = m_.orient().classify(page, d.w, d.h, lane.stream);
       if (o.degrees_cw != 0 && o.conf >= kOrientMinConf) {
-        rotate_upright_bgr(pool_.pixels(d.slot), job.done.w, job.done.h, o.degrees_cw);
+        lane.rotate_page(d.w, d.h, o.degrees_cw);
+        page = lane.page.get();
+        if (o.degrees_cw != 180) std::swap(job.done.w, job.done.h);
         job.work.rot = o.degrees_cw;
+        job.work.rot_dev = true;
       }
     }
     const int W = job.done.w, H = job.done.h;
     const PageGeometry g{W, H, d.dpi};
-    const size_t bytes = static_cast<size_t>(W) * H * 3;
-    uint8_t *page = lane.page_buffer(bytes);
-    CUDA_CHECK(cudaMemcpyAsync(page, pool_.pixels(d.slot), bytes, cudaMemcpyHostToDevice, lane.stream));
     const OcrPlan plan = plan_ocr(m_, job.rt, g, true);
     ResizeTable table;
     table.add(lane.layout.resize_spec(W, H));
@@ -791,7 +815,10 @@ class PagePipeline::Impl {
     w.result.layout = lane.layout.collect();
     w.result.ok = true;
     const bool live = !doc.failed.load();
-    if (live && doc.formulas) copy_formula_crops(pool_.pixels(job.done.slot), job.done.w, job.done.h, w);
+    if (live && doc.formulas) {
+      if (w.rot_dev) copy_formula_crops_dev(lane.page.get(), job.done.w, job.done.h, w);
+      else copy_formula_crops(pool_.pixels(job.done.slot), job.done.w, job.done.h, w);
+    }
     if (live && doc.job_opt.tables && has_table_region(w.result.layout)) w.grey = grey_page(lane_index, job.done.w, job.done.h);
     w.result.ms.gpu = ms_since(job.t0);
     job.busy = false;
@@ -965,7 +992,7 @@ class PagePipeline::Impl {
       const auto t = Clock::now();
       AssembledPage page = assemble_page(r.page, r.width, r.height, r.layout, w.items, merge_into_lines(w.items, &r.layout),
                                          r.formulas, model_tables, d.ordernet ? &m_.ordernet() : nullptr,
-                                         m_.table_stream());
+                                         m_.order_stream());
       const double ams = ms_since(t);
       st.assemble_ms += ams;
       if (page.ordered_by_model) ++st.order_pages, st.order_ms += ams;

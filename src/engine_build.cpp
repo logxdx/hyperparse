@@ -21,7 +21,6 @@
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
-#include "rec_profiles.h"
 #include "text_det.h"
 
 namespace hp {
@@ -229,28 +228,33 @@ void pad_length_axis(nvinfer1::INetworkDefinition &net, const std::vector<std::s
 
 std::vector<PlanSpec> make_specs() {
   std::vector<PlanSpec> s;
-  // PP-OCR det: batch 1 (text_det.cpp only runs one page or packed canvas at a time), dynamic up to
-  // 1600 (multi_resize emits <= 1280 by default; 1600 leaves room). Batch 2 doubled the arena.
-  s.push_back({"det_small_fp16.onnx", "det_small_fp16.plan", ModelGroup::kOcr,
-               {{{"x", {1, 3, 32, 32}, {1, 3, 1280, 992}, {1, 3, TextDet::kPlanMaxSide, TextDet::kPlanMaxSide}}}}});
-  // Column-budget rec (rec_batcher.h): logits output, one profile per width band (rec_profiles.h),
-  // each at most 8192 columns, so the context's arena is sized for 8k columns, not 32 x 4000.
-  PlanSpec rec{"rec_small_fp16.onnx", kRecLogitsPlan, ModelGroup::kOcr, {}};
-  for (const RecProfile &p : kRecProfiles)
-    rec.profiles.push_back({{"x", {1, 3, 48, 48}, {p.max_b, 3, 48, p.max_w}, {p.max_b, 3, 48, p.max_w}}});
-  rec.variant = "logits";
-  rec.logits_output = true;
-  s.push_back(rec);
-  // Width-bucket rec (--rec bucket): softmax output, profile 0 dynamic, then one fixed profile per
-  // graph shape below, in order.
-  rec.plan = kRecProbsPlan;
-  rec.variant = "probs";
-  rec.logits_output = false;
-  rec.profiles = {{{"x", {1, 3, 48, 48}, {32, 3, 48, 320}, {32, 3, 48, 4000}}}};
-  const int64_t graphs[][2] = {{8, 320}, {16, 320}, {24, 320}, {32, 320}, {8, 480}, {16, 480},
-                               {24, 480}, {32, 480}, {8, 800}, {16, 800}, {8, 1600}, {8, 4000}};
-  for (const auto &g : graphs) rec.profiles.push_back({fixed("x", {g[0], 3, 48, g[1]})});
-  s.push_back(rec);
+  for (const std::string &t : ocr_tiers()) {
+    // PP-OCR det: batch 1 (text_det.cpp only runs one page or packed canvas at a time), dynamic up to
+    // 1600 (--det-side, default 1600: a US Letter page rendered at 150 DPI is 1650 px tall).
+    PlanSpec det{det_onnx(t), det_plan(t), ModelGroup::kOcr,
+                 {{{"x", {1, 3, 32, 32}, {1, 3, 1600, 1248}, {1, 3, TextDet::kPlanMaxSide, TextDet::kPlanMaxSide}}}}};
+    det.ocr_tier = t;
+    s.push_back(det);
+    // Column-budget rec (rec_batcher.h): logits output, one dynamic profile up to 32 x 4000. (Width
+    // bands, one profile each, cut its memory from ~1 GiB to ~150 MiB for small, but cost 1-3% of
+    // throughput even with the same batches, so one profile it is.)
+    PlanSpec rec{rec_onnx(t), rec_logits_plan(t), ModelGroup::kOcr, {{{"x", {1, 3, 48, 48}, {32, 3, 48, 320}, {32, 3, 48, 4000}}}}};
+    rec.ocr_tier = t;
+    rec.ocr_rec = true;
+    rec.variant = "logits";
+    rec.logits_output = true;
+    s.push_back(rec);
+    // Width-bucket rec (--rec bucket): softmax output, profile 0 dynamic, then one fixed profile per
+    // graph shape below, in order.
+    rec.plan = rec_probs_plan(t);
+    rec.variant = "probs";
+    rec.logits_output = false;
+    rec.profiles = {{{"x", {1, 3, 48, 48}, {32, 3, 48, 320}, {32, 3, 48, 4000}}}};
+    const int64_t graphs[][2] = {{8, 320}, {16, 320}, {24, 320}, {32, 320}, {8, 480}, {16, 480},
+                                 {24, 480}, {32, 480}, {8, 800}, {16, 800}, {8, 1600}, {8, 4000}};
+    for (const auto &g : graphs) rec.profiles.push_back({fixed("x", {g[0], 3, 48, g[1]})});
+    s.push_back(rec);
+  }
   // D-FINE layout: batch 1 (fastest here, smallest arena), fixed 960 letterbox.
   //
   // Its ONNX keeps every backbone BatchNorm / learnable-affine op in FP32 between FP16 convs:
@@ -317,7 +321,9 @@ const std::vector<PlanSpec> &plan_specs() {
 }
 
 const std::vector<ModelAsset> &model_assets() {
-  static const std::vector<ModelAsset> assets = {{"keys_small.txt", ModelGroup::kOcr},
+  static const std::vector<ModelAsset> assets = {{"keys_tiny.txt", ModelGroup::kOcr, "tiny"},
+                                                 {"keys_small.txt", ModelGroup::kOcr, "small"},
+                                                 {"keys_small.txt", ModelGroup::kOcr, "medium"},
                                                  {"formula/tokenizer.json", ModelGroup::kFormula}};
   return assets;
 }
@@ -346,8 +352,25 @@ void build_plan(const PlanSpec &spec, const std::string &onnx_dir, const std::st
     for (int i = net->getNbLayers() - 1; i >= 0 && !softmax; --i)
       if (net->getLayer(i)->getType() == nvinfer1::LayerType::kSOFTMAX) softmax = net->getLayer(i);
     if (!softmax || net->getNbOutputs() != 1) throw std::runtime_error("no softmax output to strip in " + onnx);
+    // The ONNX parser imports some Softmax nodes (older opsets) as flatten-to-2D -> Softmax ->
+    // reshape back: then the logits to export are the input of that flatten, at the output's rank.
+    nvinfer1::ITensor *logits = softmax->getInput(0);
+    const int rank = net->getOutput(0)->getDimensions().nbDims;
+    for (int i = 0; i < net->getNbLayers() && logits->getDimensions().nbDims != rank; ++i) {
+      nvinfer1::ILayer *l = net->getLayer(i);
+      if (l->getType() == nvinfer1::LayerType::kSHUFFLE && l->getOutput(0) == logits &&
+          l->getInput(0)->getDimensions().nbDims == rank)
+        logits = l->getInput(0);
+    }
+    if (logits->getDimensions().nbDims != rank) throw std::runtime_error("logits of " + onnx + " are not at the output's rank");
     net->unmarkOutput(*net->getOutput(0));
-    net->markOutput(*softmax->getInput(0));
+    if (logits->getType() != nvinfer1::DataType::kHALF)
+      logits = net->addCast(*logits, nvinfer1::DataType::kHALF)->getOutput(0);
+    net->markOutput(*logits);
+    // FP16 whatever the ONNX's precision: hp's argmax (cuda_argmax_logits) reads FP16 and the
+    // recogniser sizes its output buffer for it. An FP32 ONNX (Paddle's tiny / medium export)
+    // would otherwise give FP32 logits: read as FP16 they decode to noise, and they overrun the
+    // buffer (illegal memory access, intermittently).
   }
   std::vector<std::vector<uint16_t>> fp16_weights;  // referenced by the network until the build ends
   if (!spec.fp16_scopes.empty() && strip_casts(*net, spec.fp16_scopes, fp16_weights) == 0)

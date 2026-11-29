@@ -31,13 +31,14 @@ struct OrientResult {
 class DocOrient {
  public:
   bool load(const std::string &plan_path);
-  // One page, u8 BGR (row stride w*3). Blocks until the result is on the host.
-  OrientResult classify(const uint8_t *bgr, int w, int h, cudaStream_t stream);
+  // One page already on the GPU, u8 BGR (row stride w*3): its 224 x 224 input is built on the GPU
+  // (multi_resize, doc_ori_spec), then the result comes back. Blocks until it is on the host.
+  OrientResult classify(const uint8_t *page_dev, int w, int h, cudaStream_t stream);
 
  private:
   std::unique_ptr<hp::core::engine::TrtEngine> engine_;
   hp::core::CudaPtr<float> d_in_, d_out_;
-  std::vector<float> h_in_;
+  hp::core::CudaHostPtr<float> h_out_;  // pinned: the 4 class probabilities
 };
 
 // Turns a u8 BGR image (w x h, stride w*3) counter-clockwise by `degrees_cw` in place, so content

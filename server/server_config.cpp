@@ -30,8 +30,11 @@ constexpr const char *kUsage =
     "  --assembly-threads N   threads assembling pages: LayoutNet, OrderNet, Markdown (3)\n"
     "  --gpu-memory M         auto: leave out the formula model, then LayoutNet, when the\n"
     "                         GPU's free memory is short at load (default); full: load all\n"
-    "  --det-side N           text-det max side (1280, max 1600)\n"
+    "  --det-side N           text-det max side (1600, max 1600)\n"
     "  --rec budget|bucket    recognizer batching (budget)\n"
+    "  --det-model M          PP-OCRv6 text detector: tiny (default) | small | medium\n"
+    "  --rec-model M          PP-OCRv6 text recognizer: tiny (default) | small | medium\n"
+    "  --ocr-model M          both of the above\n"
     "  --no-ocr               don't load det/rec (text layer + layout only)\n"
     "  --no-formula           don't load the formula model\n"
     "  --no-tables            don't load LayoutNet (table cells from text geometry instead)\n"
@@ -56,8 +59,8 @@ std::string env_name(const std::string &flag) {
 const std::vector<std::string> kValueFlags = {
     "--host",       "--port",     "--io-threads", "--max-queue", "--queue-timeout-ms", "--max-body-mb", "--max-pages",
     "--shutdown-grace", "--idle-unload", "--models", "--workers",  "--det-side",         "--rec",
-    "--concurrent-docs", "--assembly-threads", "--gpu-memory"};
-const std::vector<std::string> kSwitches = {"--no-warmup", "--no-ocr", "--no-formula", "--no-tables", "--no-ordernet"};
+    "--concurrent-docs", "--assembly-threads", "--gpu-memory", "--ocr-model", "--det-model", "--rec-model"};
+const std::vector<std::string> kSwitches = {"--prepare-only", "--no-warmup", "--no-ocr", "--no-formula", "--no-tables", "--no-ordernet"};
 
 }  // namespace
 
@@ -106,6 +109,13 @@ ServerConfig parse_server_config(int argc, char **argv) {
       if (v != "fp16" && v != "int8") throw std::runtime_error(k + " fp16|int8");
       (k == "--tables-precision" ? c.engine.models.tables_precision : c.engine.models.order_precision) = v;
     }
+    else if (k == "--ocr-model" || k == "--det-model" || k == "--rec-model") {
+      const std::string v = next();
+      if (v != "tiny" && v != "small" && v != "medium") throw std::runtime_error(k + " tiny|small|medium");
+      if (k != "--rec-model") c.engine.models.det_tier = v;
+      if (k != "--det-model") c.engine.models.rec_tier = v;
+    }
+    else if (k == "--prepare-only") c.prepare_only = true;
     else if (k == "--rec") {
       const std::string v = next();
       if (v != "budget" && v != "bucket") throw std::runtime_error("--rec budget|bucket");
@@ -115,6 +125,7 @@ ServerConfig parse_server_config(int argc, char **argv) {
     }
   }
   c.max_body_mem_mb = std::min(c.max_body_mem_mb, c.max_body_mb);
+  c.models_arg = c.engine.models.dir;
   return c;
 }
 

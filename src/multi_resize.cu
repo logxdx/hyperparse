@@ -121,6 +121,29 @@ __global__ void bgr_to_grey_kernel(const uint8_t *src, size_t step, int w, int h
 
 }  // namespace
 
+namespace {
+
+__global__ void rotate_upright_kernel(const uint8_t *__restrict__ src, int w0, int h0, int deg, uint8_t *__restrict__ dst,
+                                      int w1, int h1) {
+  const int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y;
+  if (x >= w1 || y >= h1) return;
+  int sx, sy;  // source pixel in the original image (orient.cpp rotate_upright_bgr)
+  if (deg == 90) sx = w0 - 1 - y, sy = x;
+  else if (deg == 270) sx = y, sy = h0 - 1 - x;
+  else sx = w0 - 1 - x, sy = h0 - 1 - y;
+  const uint8_t *s = src + (static_cast<size_t>(sy) * w0 + sx) * 3;
+  uint8_t *d = dst + (static_cast<size_t>(y) * w1 + x) * 3;
+  d[0] = s[0], d[1] = s[1], d[2] = s[2];
+}
+
+}  // namespace
+
+void launch_rotate_upright_bgr(const uint8_t *src, int w0, int h0, int degrees_cw, uint8_t *dst, cudaStream_t stream) {
+  const int w1 = degrees_cw == 180 ? w0 : h0, h1 = degrees_cw == 180 ? h0 : w0;
+  const dim3 block(256), grid((w1 + 255) / 256, h1);
+  rotate_upright_kernel<<<grid, block, 0, stream>>>(src, w0, h0, degrees_cw, dst, w1, h1);
+}
+
 void launch_bgr_to_grey(const uint8_t *src, size_t step, int w, int h, uint8_t *dst, cudaStream_t stream) {
   const dim3 block(256), grid((w + 255) / 256, h);
   bgr_to_grey_kernel<<<grid, block, 0, stream>>>(src, step, w, h, dst);

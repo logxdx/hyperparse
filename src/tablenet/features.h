@@ -47,6 +47,8 @@ struct ImgInput {
   float valid[2] = {0, 0};
 };
 ImgInput image_input(const PageImage &im, const std::vector<Unit> &units);
+// image_input without the canvas (built on the GPU instead: TableNet::forward with a PageImage).
+ImgInput image_boxes(const PageImage &im, const std::vector<Unit> &units);
 
 // [N, kFeatDim] row-major. `rules` null = unknown (rule flags all 0, including "known").
 std::vector<float> unit_features(const std::vector<Unit> &units, double page_w, double page_h, const Rules *rules);

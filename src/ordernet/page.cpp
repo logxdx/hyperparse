@@ -165,13 +165,15 @@ PageOrder order_page(OrderNet &net, cudaStream_t stream, int w, int h, const std
       if (i != j) heads.same[static_cast<size_t>(i) * n + j] = heads.same[static_cast<size_t>(j) * n + i] = -50.f;
     for (int c = 0; c < kClasses; ++c) heads.cls[static_cast<size_t>(j) * kClasses + c] = c == 0 ? 50.f : -50.f;
   }
+  // Blocks and their order: the fix-up below changes only the class head, so they are planned once.
+  const BlockPlan plan = plan_blocks(heads);
   // OrderNet's grid classes (Table, Table-Of-Contents, Form) on the remaining lines: a block of them
   // is read row by row and rebuilt as a geometric table. That finds tables D-FINE missed or cut
   // (olmOCR table tests 68 -> 72.8, OmniDocBench TEDS 0.640 -> 0.658), but dense multi-column prose
   // read as a table interleaves its columns (long_tiny_text 79 -> 67). A grid block whose lines are
   // mostly prose (>= 25 characters, >= 4 spaces, mostly lower-case letters) reads as text instead.
   {
-    const std::vector<int> first = decode_blocks_order(heads, in);
+    const std::vector<int> first = order_lines(heads, in, plan);
     bool changed = false;
     for (const std::vector<int> &blk : split_blocks(first, heads)) {
       std::array<float, kClasses> sum{};
@@ -188,7 +190,7 @@ PageOrder order_page(OrderNet &net, cudaStream_t stream, int w, int h, const std
     }
     (void)changed;
   }
-  const std::vector<int> order = decode_blocks_order(heads, in);
+  const std::vector<int> order = order_lines(heads, in, plan);
   // Styled Markdown for the page's own lines (OrderNet and the grid rebuild saw plain text).
   std::vector<std::string> styled(in.size());
   for (int j = 0; j < n; ++j) styled[j] = src[j] >= 0 ? styled_markdown(lines[src[j]]) : in[j].text;

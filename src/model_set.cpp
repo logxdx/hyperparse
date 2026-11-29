@@ -32,6 +32,17 @@ uint8_t *LayoutLane::page_buffer(size_t bytes) {
   return page.get();
 }
 
+void LayoutLane::rotate_page(int w, int h, int degrees_cw) {
+  const size_t bytes = static_cast<size_t>(w) * h * 3;
+  if (rot_cap < bytes) {
+    rot.reset(bytes);
+    rot_cap = bytes;
+  }
+  launch_rotate_upright_bgr(page.get(), w, h, degrees_cw, rot.get(), stream);
+  std::swap(page, rot);
+  std::swap(page_cap, rot_cap);
+}
+
 ModelSet::ModelSet(const ModelConfig &cfg) : cfg_(cfg) {
   const std::string &d = cfg_.dir;
 
@@ -56,12 +67,14 @@ ModelSet::ModelSet(const ModelConfig &cfg) : cfg_(cfg) {
   if (cfg_.ocr) {
     t = Clock::now();
     det_ = std::make_unique<TextDet>();
-    if (!det_->load(d + "/det_small_fp16.plan", cfg_.det_max_side)) throw std::runtime_error("det load failed: " + d);
+    if (!det_->load(d + "/" + det_plan(cfg_.det_tier), cfg_.det_max_side))
+      throw std::runtime_error("det load failed: " + d + "/" + det_plan(cfg_.det_tier));
     load_times_.det_ms = ms_since(t);
     mark(load_times_.det_mib);
     t = Clock::now();
-    rec_ = load_text_recognizer(cfg_.rec, d + "/" + (cfg_.rec == RecMode::kWidthBucket ? kRecProbsPlan : kRecLogitsPlan),
-                                d + "/keys_small.txt", ocr_stream_);
+    rec_ = load_text_recognizer(
+        cfg_.rec, d + "/" + (cfg_.rec == RecMode::kWidthBucket ? rec_probs_plan(cfg_.rec_tier) : rec_logits_plan(cfg_.rec_tier)),
+        d + "/" + rec_keys(cfg_.rec_tier), ocr_stream_);
     load_times_.rec_ms = ms_since(t);
     mark(load_times_.rec_mib);
     // Page orientation: optional (doc_ori.plan exists only when the models dir carries doc_ori.onnx).
@@ -109,6 +122,7 @@ void ModelSet::synchronize() {
   CUDA_CHECK(cudaStreamSynchronize(ocr_stream_));
   CUDA_CHECK(cudaStreamSynchronize(formula_stream_));
   CUDA_CHECK(cudaStreamSynchronize(table_stream_));
+  CUDA_CHECK(cudaStreamSynchronize(order_stream_));
 }
 
 // Warm-up runs one synthetic page down every GPU path a real page can take, on
@@ -195,8 +209,9 @@ void ModelSet::warmup() {
     (void)tablenet_->forward(feats, pairf, static_cast<int>(units.size()), tn::image_input(im, units), table_stream_);
   }
   if (orient_) {
-    const std::vector<uint8_t> blank(static_cast<size_t>(300) * 400 * 3, 255);
-    (void)orient_->classify(blank.data(), 300, 400, ocr_stream_);
+    hp::core::CudaPtr<uint8_t> blank(static_cast<size_t>(300) * 400 * 3);
+    CUDA_CHECK(cudaMemsetAsync(blank.get(), 255, static_cast<size_t>(300) * 400 * 3, ocr_stream_));
+    (void)orient_->classify(blank.get(), 300, 400, ocr_stream_);
   }
   if (ordernet_) {
     // Two columns of four lines: one forward pass at a small N (runs on the assembly thread's stream).
@@ -204,7 +219,7 @@ void ModelSet::warmup() {
     for (int c = 0; c < 2; ++c)
       for (int r = 0; r < 4; ++r)
         lines.push_back({{100.f + 500 * c, 100.f + 30 * r, 500.f + 500 * c, 120.f + 30 * r}, "Some words on a line."});
-    (void)ordernet_->forward(on::line_features(lines, 1275, 1650), static_cast<int>(lines.size()), table_stream_);
+    (void)ordernet_->forward(on::line_features(lines, 1275, 1650), static_cast<int>(lines.size()), order_stream_);
   }
   synchronize();
   load_times_.warmup_mib = used_mib() - m0;

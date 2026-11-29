@@ -258,11 +258,16 @@ PageImage page_image(const std::vector<uint8_t> &grey, int w, int h, float px_pe
 }
 
 ImgInput image_input(const PageImage &im, const std::vector<Unit> &units) {
-  ImgInput in;
+  ImgInput in = image_boxes(im, units);
   in.canvas.assign(static_cast<size_t>(kImgSide) * kImgSide, 0.f);
   for (int y = 0; y < std::min(im.h, kImgSide); ++y)
     for (int x = 0; x < std::min(im.w, kImgSide); ++x)
       in.canvas[static_cast<size_t>(y) * kImgSide + x] = (255.f - static_cast<float>(im.px[static_cast<size_t>(y) * im.w + x])) / 255.f;
+  return in;
+}
+
+ImgInput image_boxes(const PageImage &im, const std::vector<Unit> &units) {
+  ImgInput in;
   const float f = im.k / static_cast<float>(kImgSide);
   for (const Unit &u : units) {
     const auto b = f32box(u.pbox);

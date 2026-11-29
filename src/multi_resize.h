@@ -37,6 +37,11 @@ void launch_multi_resize(const uint8_t *src, size_t step, int sw, int sh,
 // tn::grey_from_bgr (bit-identical).
 void launch_bgr_to_grey(const uint8_t *src, size_t step, int w, int h, uint8_t *dst, cudaStream_t stream);
 
+// Turns a u8 BGR image (w0 x h0, packed) counter-clockwise by `degrees_cw` (90, 180, 270) into
+// dst (packed; 90/270 swap width and height), so content turned that far clockwise reads upright:
+// the same pixels as rotate_upright_bgr (orient.h).
+void launch_rotate_upright_bgr(const uint8_t *src, int w0, int h0, int degrees_cw, uint8_t *dst, cudaStream_t stream);
+
 // ── Specs (the geometry each model was evaluated with) ──────────────────────
 
 // D-FINE: ratio = S/max(w,h), int() truncation, centred pad, fill 114, RGB, /255.

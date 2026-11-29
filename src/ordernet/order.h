@@ -48,6 +48,18 @@ std::vector<int> order_top_down(const std::vector<std::array<float, 4>> &boxes);
 // XY-cut (row by row in Table / Form / Table-Of-Contents blocks), blocks by mean order logit.
 std::vector<int> decode_blocks_order(const Heads &h, const std::vector<Line> &lines);
 
+// decode_blocks_order in two parts. The blocks (average linkage of `same`) and their order (mean
+// pairwise order logit) do not depend on the class head, so a caller that only changes `cls`
+// (ordernet/page.cpp's prose-grid fix-up) clusters once: an O(n^2) clustering and an O(n^2)
+// block-order pass saved per page.
+struct BlockPlan {
+  std::vector<std::vector<int>> blocks;  // line indices per block
+  std::vector<int> seq;                  // blocks in reading order
+};
+BlockPlan plan_blocks(const Heads &h);
+// Lines inside each block by its class (XY-cut, or row by row in a grid block), blocks by `p`.
+std::vector<int> order_lines(const Heads &h, const std::vector<Line> &lines, const BlockPlan &p);
+
 // layout_post.split_blocks: the reading order cut into blocks where consecutive lines'
 // same-block logit is negative.
 std::vector<std::vector<int>> split_blocks(const std::vector<int> &order, const Heads &h);

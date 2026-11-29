@@ -138,7 +138,14 @@ class Engine {
   ParseStats parse(std::span<const uint8_t> pdf, const ParseOptions &opt, const PageSink &sink);
 
   [[nodiscard]] LifecycleStats lifecycle() const;
-  [[nodiscard]] const EngineConfig &config() const { return cfg_; }
+  [[nodiscard]] const EngineConfig &config() const { return cfg_; }  // cfg_.models: use models()
+  // The models in use (or to load next); a copy, safe against reconfigure().
+  [[nodiscard]] ModelConfig models() const;
+
+  // Swap in other models (e.g. other PP-OCRv6 tiers; `m.dir` must already hold their plans, see
+  // prepare_models): waits for the running parses, unloads, loads and warms up `m`. If that
+  // fails, the previous models are loaded again and the error is rethrown.
+  void reconfigure(const ModelConfig &m);
 
  private:
   class Activity;

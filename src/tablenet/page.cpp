@@ -70,11 +70,16 @@ std::vector<Table> run_framed(TableNet &net, const std::vector<Unit> &units, dou
   if (n < 2 || n > kMaxUnits || chars < 20) return {};
   auto t = Clock::now();
   const std::vector<float> feats = unit_features(units, w, h, &rules);
-  const std::vector<float> pairf = pair_rule_features(units, rules);
-  const ImgInput ii = image_input(img, units);
+  std::vector<std::array<float, 4>> ubox;
+  ubox.reserve(n);
+  for (const Unit &u : units)
+    ubox.push_back({static_cast<float>(u.pbox[0]), static_cast<float>(u.pbox[1]), static_cast<float>(u.pbox[2]),
+                    static_cast<float>(u.pbox[3])});  // as features.cpp f32box
+  const ImgInput ii = image_boxes(img, units);
   if (stats) stats->features_ms += ms_since(t), stats->units += static_cast<int>(n);
   t = Clock::now();
-  Logits l = net.forward(feats, pairf, static_cast<int>(n), ii, stream);
+  // Pair rule features and the image canvas are built on the GPU (TableNet::forward).
+  Logits l = net.forward(feats, static_cast<int>(n), ubox, rules, img, ii, stream);
   if (stats) stats->net_ms += ms_since(t);
   t = Clock::now();
   std::vector<bool> minor(n);

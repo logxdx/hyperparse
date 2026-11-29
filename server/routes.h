@@ -13,13 +13,17 @@
 //                          {"event":"page", <page>} | {"event":"page_error","page":i,"error":..}
 //                          {"event":"end","pages":N,"failed":k,"stats":{..}}
 //                          {"event":"error","code":..,"message":..}   (after the 200)
-//   Query (both): ocr=auto|all|none, dpi=36..600 (OCR render DPI), formulas=0|1,
+//   Query (both): ocr=auto|all|none, dpi=36..600 (OCR render DPI), formulas=0|1, tables=0|1
+//   (LayoutNet table structure), order=0|1 (OrderNet reading order; 0 = XY-cut),
 //   markdown=0|1 (per-page "markdown" field, default 1); /parse also format=json|markdown.
 //
 // Models
 //   GET  /models                       loaded?, config, load/unload counts + timings, queue
 //   POST /models/load|warmup|unload    queued behind running/waiting parses; answer = GET /models
 //   PUT  /models/idle_unload?seconds=N idle-unload timeout (0 = never); immediate
+//   POST /models/config?det=T&rec=T    other PP-OCRv6 tiers (tiny | small | medium): prepared in a
+//                                      child process, then swapped in between documents; GET
+//                                      /models shows "model_switch" (preparing, loading, done, failed)
 //
 // Admin
 //   GET /health                 200 JSON: status, models_loaded, queue, uptime_s

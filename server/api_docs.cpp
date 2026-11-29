@@ -13,6 +13,7 @@ const std::vector<Endpoint> &endpoints() {
       {"POST", "/models/warmup", "load and warm up the models (queued)"},
       {"POST", "/models/unload", "unload the models and free GPU memory (queued)"},
       {"PUT", "/models/idle_unload?seconds=N", "unload after N idle seconds (0 = never)"},
+      {"POST", "/models/config?det=T&rec=T", "switch PP-OCRv6 detector / recognizer (tiny|small|medium)"},
       {"GET", "/health", "status JSON: models loaded, queue, uptime (200 while serving)"},
       {"GET", "/health/live", "liveness probe: 200 \"ok\" while serving"},
       {"GET", "/health/ready", "readiness probe: 200, or 503 while shutting down"},
@@ -70,7 +71,9 @@ std::string api_docs(const ServerConfig &cfg, const std::string &base) {
        "                          all: OCR every page; none: text layer + layout only\n"
        "    dpi=36..600           render DPI for pages that need OCR (150)\n"
        "    formulas=0|1          recognise formulas (1)\n"
-       "    markdown=0|1          include each page's \"markdown\" field (1)\n"
+       "    tables=0|1            table structure with LayoutNet (1); 0: grid from the text geometry\n"
+       "    order=0|1             reading order with OrderNet (1); 0: XY-cut\n"
+       "    markdown=0|1         include each page's \"markdown\" field (1)\n"
        "    format=json|markdown  /parse only: markdown answers the whole document\n"
        "                          as text/markdown\n"
        "  Unknown or invalid parameters are rejected with 400.\n\n";

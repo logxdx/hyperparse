@@ -6,6 +6,12 @@
 // touch the engine's state mutex and are answered inline.
 
 #include <memory>
+#include <stdexcept>
+#include <vector>
+#include <thread>
+#include <unistd.h>
+#include <sys/wait.h>
+#include <spawn.h>
 
 #include <drogon/HttpAppFramework.h>
 
@@ -19,7 +25,7 @@ namespace {
 nlohmann::json status_json(const ServerContext &ctx) {
   const Engine &e = ctx.engine;
   const LifecycleStats l = e.lifecycle();
-  const ModelConfig &m = e.config().models;
+  const ModelConfig m = e.models();
   // The device now, and what the last load fitted into it (gpu_memory.h). The Engine
   // forked its page workers at construction, so touching CUDA here is safe.
   const GpuInfo g = query_gpu();
@@ -39,14 +45,23 @@ nlohmann::json status_json(const ServerContext &ctx) {
                          {"orient", t.orient_mib}, {"formula", t.formula_mib}, {"tables", t.tables_mib},
                          {"order", t.order_mib},   {"warmup", t.warmup_mib}};
   }
+  nlohmann::json sw;
+  {
+    auto &ms = const_cast<ServerContext &>(ctx).model_switch;
+    std::lock_guard l2(ms.mu);
+    sw = {{"state", ms.state}, {"det_model", ms.det}, {"rec_model", ms.rec}, {"message", ms.message}};
+  }
   return {
       {"loaded", e.loaded()},
+      {"model_switch", sw},
       {"gpu", gpu},
       {"idle_unload_s", e.idle_unload().count() / 1000.0},
       {"config",
        {{"dir", m.dir},
         {"layout_size", kLayoutSize},
         {"det_max_side", m.det_max_side},
+        {"det_model", m.det_tier},
+        {"rec_model", m.rec_tier},
         {"ocr", m.ocr},
         {"formula", m.formula},
         {"rec", m.rec == RecMode::kWidthBucket ? "bucket" : "budget"},
@@ -95,6 +110,99 @@ void queued_op(ServerContext &ctx, Callback &&callback, void (Engine::*op)(), co
   }
 }
 
+
+// Runs `hyperparse_server --prepare-only ...` (this binary, a fresh process: model preparation
+// builds TensorRT engines, which a fork of this CUDA-using, threaded process must not do) and
+// returns the models folder it prints. Throws with the child's exit status on failure.
+std::string prepare_in_child(const ServerContext &ctx, const ModelConfig &m) {
+  std::vector<std::string> args = {"hyperparse_server", "--prepare-only", "--det-model", m.det_tier, "--rec-model",
+                                   m.rec_tier, "--tables-precision", m.tables_precision, "--order-precision",
+                                   m.order_precision, "--rec", m.rec == RecMode::kWidthBucket ? "bucket" : "budget"};
+  if (!m.formula) args.push_back("--no-formula");
+  if (!m.tables) args.push_back("--no-tables");
+  if (!m.ordernet) args.push_back("--no-ordernet");
+  if (!ctx.cfg.models_arg.empty()) args.insert(args.end(), {"--models", ctx.cfg.models_arg});
+  std::vector<char *> argv;
+  for (std::string &a : args) argv.push_back(a.data());
+  argv.push_back(nullptr);
+  int out[2];
+  if (::pipe(out) != 0) throw std::runtime_error("pipe failed");
+  posix_spawn_file_actions_t fa;
+  posix_spawn_file_actions_init(&fa);
+  posix_spawn_file_actions_adddup2(&fa, out[1], 1);
+  posix_spawn_file_actions_addclosefrom_np(&fa, 3);  // not the server's sockets
+  pid_t pid = 0;
+  const int rc = posix_spawn(&pid, "/proc/self/exe", &fa, nullptr, argv.data(), environ);
+  posix_spawn_file_actions_destroy(&fa);
+  ::close(out[1]);
+  if (rc != 0) {
+    ::close(out[0]);
+    throw std::runtime_error("could not start the model preparation (posix_spawn " + std::to_string(rc) + ")");
+  }
+  std::string text;
+  char buf[4096];
+  for (ssize_t r; (r = ::read(out[0], buf, sizeof buf)) > 0;) text.append(buf, static_cast<size_t>(r));
+  ::close(out[0]);
+  int status = 0;
+  ::waitpid(pid, &status, 0);
+  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+    throw std::runtime_error("model preparation failed (see the server log)");
+  while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
+  const size_t nl = text.rfind('\n');
+  return nl == std::string::npos ? text : text.substr(nl + 1);
+}
+
+void set_switch(ServerContext &ctx, const std::string &state, const std::string &message) {
+  std::lock_guard l(ctx.model_switch.mu);
+  ctx.model_switch.state = state;
+  ctx.model_switch.message = message;
+}
+
+// POST /models/config?det=tiny|small|medium&rec=...: prepare (download, build engines) in a child,
+// then swap the models in between documents. Answers at once; GET /models shows the progress.
+void handle_model_config(ServerContext &ctx, const drogon::HttpRequestPtr &req, Callback &&cb) {
+  ModelConfig m = ctx.engine.models();
+  auto tier = [&](const char *key, std::string &dst) {
+    const std::string v = req->getParameter(key);
+    if (v.empty()) return true;
+    if (v != "tiny" && v != "small" && v != "medium") return false;
+    dst = v;
+    return true;
+  };
+  if (!tier("det", m.det_tier) || !tier("rec", m.rec_tier))
+    return cb(error_response({drogon::k400BadRequest, "INVALID_PARAMETER", "det and rec must be tiny, small or medium"}));
+  if (!m.ocr) return cb(error_response({drogon::k400BadRequest, "OCR_OFF", "the server runs without OCR (--no-ocr)"}));
+  if (ctx.draining.load())
+    return cb(error_response({drogon::k503ServiceUnavailable, "SHUTTING_DOWN", "server is shutting down"}));
+  {
+    std::lock_guard l(ctx.model_switch.mu);
+    auto &ms = ctx.model_switch;
+    if (ms.state == "preparing" || ms.state == "loading")
+      return cb(error_response({drogon::k409Conflict, "SWITCH_RUNNING", "a model switch is already running"}));
+    ms.state = "preparing";
+    ms.det = m.det_tier;
+    ms.rec = m.rec_tier;
+    ms.message = "downloading and building the engines (several minutes the first time)";
+  }
+  std::thread([&ctx, m]() mutable {
+    try {
+      m.dir = prepare_in_child(ctx, m);
+      set_switch(ctx, "loading", "loading the new models (waits for running documents)");
+      ctx.jobs.submit([&ctx, m](const JobStart &) {
+        try {
+          ctx.engine.reconfigure(m);
+          set_switch(ctx, "done", "");
+        } catch (const std::exception &e) {
+          set_switch(ctx, "failed", e.what());
+        }
+      }, /*exclusive=*/true);
+    } catch (const std::exception &e) {
+      set_switch(ctx, "failed", e.what());
+    }
+  }).detach();
+  cb(json_response(status_json(ctx)));
+}
+
 }  // namespace
 
 void register_model_routes(ServerContext &ctx) {
@@ -120,6 +228,10 @@ void register_model_routes(ServerContext &ctx) {
       [&ctx](const drogon::HttpRequestPtr &, Callback &&cb) {
         queued_op(ctx, std::move(cb), &Engine::unload, "/models/unload");
       },
+      {drogon::Post});
+  app.registerHandler(
+      "/models/config",
+      [&ctx](const drogon::HttpRequestPtr &req, Callback &&cb) { handle_model_config(ctx, req, std::move(cb)); },
       {drogon::Post});
   app.registerHandler(
       "/models/idle_unload",

@@ -683,28 +683,16 @@ std::vector<int> order_xycut(const std::vector<std::array<float, 4>> &boxes) {
   return out;
 }
 
-// Reading order with the layout heads: blocks first, then lines inside blocks.
-//
-// Blocks come from average-linkage clustering of the same-block logits (independent of the
-// order). Inside a block, lines go by XY-cut, or row by row in a table / form /
-// table-of-contents block. Blocks go by the mean pairwise order logit between them.
-std::vector<int> decode_blocks_order(const Heads &h, const std::vector<Line> &lines) {
+BlockPlan plan_blocks(const Heads &h) {
+  BlockPlan p;
   const int n = h.n;
   if (n <= 1) {
-    std::vector<int> o(std::max(n, 0));
-    std::iota(o.begin(), o.end(), 0);
-    return o;
+    if (n == 1) p.blocks = {{0}}, p.seq = {0};
+    return p;
   }
   const size_t N = static_cast<size_t>(n);
-  const auto blocks = detail::cluster(h.same, n);
-  std::vector<std::vector<int>> inner;
-  for (const auto &b : blocks) {
-    const auto bx = boxes_of(lines, b);
-    const auto local = !h.cls.empty() && is_grid(block_class(h, b)) ? order_top_down(bx) : order_xycut(bx);
-    std::vector<int> in;
-    for (int k : local) in.push_back(b[k]);
-    inner.push_back(std::move(in));
-  }
+  p.blocks = detail::cluster(h.same, n);
+  const auto &blocks = p.blocks;
   // Mean order logit between blocks p < q, antisymmetric: G a G^T with G the block-membership
   // matrix scaled by 1 / block size. (numpy runs it through BLAS; the sums here go in index
   // order, which can differ from BLAS in the last bits of a float64.)
@@ -717,19 +705,43 @@ std::vector<int> decode_blocks_order(const Heads &h, const std::vector<Line> &li
       for (size_t j = 0; j < N; ++j) t[j] += g * static_cast<double>(h.a[i * N + j]);
   }
   std::vector<float> ab(static_cast<size_t>(m) * m, 0.0f);
-  for (int p = 0; p < m; ++p) {
-    for (int q = p + 1; q < m; ++q) {
-      const double g = 1.0 / static_cast<double>(blocks[q].size());
+  for (int q1 = 0; q1 < m; ++q1) {
+    for (int q2 = q1 + 1; q2 < m; ++q2) {
+      const double g = 1.0 / static_cast<double>(blocks[q2].size());
       double v = 0.0;
-      for (int j : blocks[q]) v += T[p * N + j] * g;
-      ab[p * m + q] = static_cast<float>(v);
-      ab[q * m + p] = static_cast<float>(-v);
+      for (int j : blocks[q2]) v += T[q1 * N + j] * g;
+      ab[q1 * m + q2] = static_cast<float>(v);
+      ab[q2 * m + q1] = static_cast<float>(-v);
     }
   }
+  p.seq = decode_order(ab, m);
+  return p;
+}
+
+std::vector<int> order_lines(const Heads &h, const std::vector<Line> &lines, const BlockPlan &p) {
+  if (h.n <= 1) {
+    std::vector<int> o(std::max(h.n, 0));
+    std::iota(o.begin(), o.end(), 0);
+    return o;
+  }
   std::vector<int> out;
-  out.reserve(N);
-  for (int k : decode_order(ab, m)) out.insert(out.end(), inner[k].begin(), inner[k].end());
+  out.reserve(static_cast<size_t>(h.n));
+  for (int k : p.seq) {
+    const auto &b = p.blocks[k];
+    const auto bx = boxes_of(lines, b);
+    const auto local = !h.cls.empty() && is_grid(block_class(h, b)) ? order_top_down(bx) : order_xycut(bx);
+    for (int i : local) out.push_back(b[i]);
+  }
   return out;
+}
+
+// Reading order with the layout heads: blocks first, then lines inside blocks.
+//
+// Blocks come from average-linkage clustering of the same-block logits (independent of the
+// order). Inside a block, lines go by XY-cut, or row by row in a table / form /
+// table-of-contents block. Blocks go by the mean pairwise order logit between them.
+std::vector<int> decode_blocks_order(const Heads &h, const std::vector<Line> &lines) {
+  return order_lines(h, lines, plan_blocks(h));
 }
 
 // ---------------------------------------------------------------------------

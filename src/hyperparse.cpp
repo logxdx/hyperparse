@@ -36,7 +36,7 @@ constexpr const char *kUsage =
     "  --ocr auto|all|none    auto: keep a usable text layer, OCR the rest (default)\n"
     "                         all: OCR every page; none: text layer + layout only\n"
     "  --dpi N                render DPI for pages that need OCR (150)\n"
-    "  --det-side N           text-detection input, longest side in pixels (1280, max 1600)\n"
+    "  --det-side N           text-detection input, longest side in pixels (1600, max 1600)\n"
     "  --no-formula           skip formula recognition\n"
     "  --no-tables            table cells from geometry instead of the LayoutNet model\n"
     "  --tables-dpi N         text-only pages with tables render at N DPI for LayoutNet (150)\n"
@@ -44,6 +44,9 @@ constexpr const char *kUsage =
     "  --tables-precision P   LayoutNet engine: fp16 (default) | int8\n"
     "  --order-precision P    OrderNet engine: fp16 (default) | int8\n"
     "  --rec budget|bucket    text-recognition batching (budget)\n"
+    "  --det-model M          PP-OCRv6 text detector: tiny (default) | small | medium\n"
+    "  --rec-model M          PP-OCRv6 text recognizer: tiny (default) | small | medium\n"
+    "  --ocr-model M          both of the above\n"
     "\n"
     "Engine:\n"
     "  --workers N            page-rendering worker processes (0 = auto)\n"
@@ -108,6 +111,12 @@ Args parse_args(int argc, char **argv) {
     else if (k == "--tables-dpi") a.parse.tables_dpi = to_int(k, next());
     else if (k == "--no-warmup") a.warmup = false;
     else if (k == "--prepare-models") a.prepare_only = true;
+    else if (k == "--ocr-model" || k == "--det-model" || k == "--rec-model") {
+      const std::string v = next();
+      if (v != "tiny" && v != "small" && v != "medium") throw std::runtime_error(k + " tiny|small|medium");
+      if (k != "--rec-model") a.engine.models.det_tier = v;
+      if (k != "--det-model") a.engine.models.rec_tier = v;
+    }
     else if (k == "--rec") {
       const std::string v = next();
       if (v != "budget" && v != "bucket") throw std::runtime_error("--rec budget|bucket");
@@ -163,11 +172,7 @@ void print_stats(const hp::ParseStats &s, int assembly_threads) {
 int main(int argc, char **argv) try {
   std::setlocale(LC_CTYPE, "C.UTF-8");
   Args a = parse_args(argc, argv);
-  a.engine.models.dir = hp::prepare_models(a.engine.models.dir, {a.engine.models.ocr, a.engine.models.formula, a.engine.models.tables,
-                                                                       a.engine.models.ordernet,
-                                                                       a.engine.models.tables_precision,
-                                                                       a.engine.models.order_precision,
-                                                                       a.engine.models.rec == hp::RecMode::kWidthBucket});
+  a.engine.models.dir = hp::prepare_models(a.engine.models.dir, hp::model_needs(a.engine.models));
   if (a.prepare_only) {
     std::printf("%s\n", a.engine.models.dir.c_str());
     return 0;

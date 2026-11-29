@@ -86,16 +86,21 @@ bool needed(ModelGroup g, ModelNeeds n) {
 // A plan is needed when its group is, and (models with precision variants) it is the chosen one.
 bool needed(const PlanSpec &s, const ModelNeeds &n) {
   if (!needed(s.group, n)) return false;
+  if (!s.ocr_tier.empty() && s.ocr_tier != (s.ocr_rec ? n.rec_tier : n.det_tier)) return false;
   if (s.variant.empty()) return true;
   if (s.group == ModelGroup::kOcr) return s.variant == (n.rec_probs ? "probs" : "logits");
   return s.variant == (s.group == ModelGroup::kTables ? n.tables_precision : n.order_precision);
+}
+
+bool needed(const ModelAsset &a, const ModelNeeds &n) {
+  return needed(a.group, n) && (a.ocr_tier.empty() || a.ocr_tier == n.rec_tier);
 }
 
 bool plans_ready(const fs::path &dir, ModelNeeds n) {
   for (const PlanSpec &s : plan_specs())
     if (needed(s, n) && !fs::exists(dir / s.plan) && !(s.optional && !fs::exists(dir / s.onnx))) return false;
   for (const ModelAsset &a : model_assets())
-    if (needed(a.group, n) && !fs::exists(dir / a.path)) return false;
+    if (needed(a, n) && !fs::exists(dir / a.path)) return false;
   return true;
 }
 
@@ -313,7 +318,7 @@ bool snapshot_covers(const fs::path &snap, ModelNeeds needs) {
     // added is fetched again; offline, such a snapshot runs without it.
     if (needed(s, needs) && (!s.optional || env("HF_HUB_OFFLINE") != "1") && !listed(s.onnx)) return false;
   for (const ModelAsset &a : model_assets())
-    if (needed(a.group, needs) && !listed(a.path)) return false;
+    if (needed(a, needs) && !listed(a.path)) return false;
   return true;
 }
 
@@ -395,7 +400,7 @@ std::string plan_source_key(const PlanSpec &s, const fs::path &onnx_dir) {
     for (const json &f : m["files"])
       if (f.at("path") == s.onnx) sha = f.at("sha256").get<std::string>();
   if (sha.empty() && fs::exists(onnx_dir / s.onnx)) sha = sha256_file(onnx_dir / s.onnx);
-  std::string key = sha + " ws=" + std::to_string(s.workspace_gb) + (s.logits_output ? " logits" : "");
+  std::string key = sha + " ws=" + std::to_string(s.workspace_gb) + (s.logits_output ? " logits_fp16" : "");
   if (s.host_shapes) key += " host_shapes";
   for (const std::string &sc : s.fp16_scopes) key += " fp16:" + sc;
   if (!s.len_inputs.empty()) {
@@ -481,7 +486,7 @@ void ensure_engines(const fs::path &onnx_dir, const fs::path &plan_dir, ModelNee
                  std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count());
   }
   for (const ModelAsset &a : model_assets()) {
-    if (!needed(a.group, needs) || fs::exists(plan_dir / a.path)) continue;
+    if (!needed(a, needs) || fs::exists(plan_dir / a.path)) continue;
     if (!fs::exists(onnx_dir / a.path)) throw std::runtime_error("missing " + (onnx_dir / a.path).string());
     fs::create_directories((plan_dir / a.path).parent_path());
     fs::copy_file(onnx_dir / a.path, plan_dir / a.path);

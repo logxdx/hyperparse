@@ -17,6 +17,7 @@
 #include "cuda_raii.h"
 #include "dfine_layout.h"
 #include "formula.h"
+#include "model_store.h"
 #include "orient.h"
 #include "text_det.h"
 #include "text_recognizer.h"
@@ -31,10 +32,13 @@ namespace hp {
 inline constexpr int kLayoutSize = 960;
 
 struct ModelConfig {
-  std::string dir;               // holds the *.plan files, keys_small.txt, formula/
-  // PP-OCR det long side. 960 instead of 1280: 16.6 -> 18.9 pages/s on IDL scans,
-  // Textract word F1 0.8944 -> 0.8915 (small text is missed).
-  int det_max_side = 1280;
+  std::string dir;               // holds the *.plan files, keys_<tier>.txt, formula/
+  // PP-OCR det long side, at most 1600 (the det plan). 1600: about the native size of a page
+  // rendered at 150 DPI (US Letter 1650 px), so small print is not shrunk before detection.
+  int det_max_side = 1600;
+  // PP-OCRv6 tiers for text detection and recognition: tiny | small | medium (engine_build.h).
+  std::string det_tier = "tiny";
+  std::string rec_tier = "tiny";
   bool ocr = true;               // load det + rec; without them, pages without a text layer get layout only
   bool formula = true;           // load PP-FormulaNet-S
   bool tables = true;            // load LayoutNet (table structure in Table layout regions)
@@ -44,6 +48,13 @@ struct ModelConfig {
   std::string order_precision = "fp16";   // OrderNet plan: fp16 | int8
   RecMode rec = RecMode::kColumnBudget;
 };
+
+// What prepare_models() must download and build for `cfg`.
+inline ModelNeeds model_needs(const ModelConfig &cfg) {
+  return {cfg.ocr,         cfg.formula,          cfg.tables,
+          cfg.ordernet,    cfg.tables_precision, cfg.order_precision,
+          cfg.rec == RecMode::kWidthBucket,      cfg.det_tier, cfg.rec_tier};
+}
 
 // Wall time per component while constructing a ModelSet: plan read +
 // TensorRT deserialize + context creation + buffer allocation (and, for
@@ -70,8 +81,13 @@ struct LayoutLane {
   CudaStream stream = CudaStream::high_priority();  // see ModelSet::ocr_stream_
   CudaEvent resized;  // multi_resize done: the OCR stream may read the det input
 
+  hp::core::CudaPtr<uint8_t> rot;  // a turned page is rotated into this, then swapped with `page`
+  size_t rot_cap = 0;
+
   // Grow the page buffer to hold `bytes` (never shrinks while loaded).
   uint8_t *page_buffer(size_t bytes);
+  // Rotate the current page (w x h) upright by `degrees_cw` on `stream`, through `rot`.
+  void rotate_page(int w, int h, int degrees_cw);
 };
 
 class ModelSet {
@@ -100,6 +116,8 @@ class ModelSet {
   [[nodiscard]] bool has_tables() const { return tablenet_ != nullptr; }
   [[nodiscard]] tn::TableNet &tablenet() { return *tablenet_; }
   [[nodiscard]] cudaStream_t table_stream() const { return table_stream_; }
+  // OrderNet's own stream: its sync never waits for LayoutNet work queued by another assembly thread.
+  [[nodiscard]] cudaStream_t order_stream() const { return order_stream_; }
   [[nodiscard]] bool has_ordernet() const { return ordernet_ != nullptr; }
   [[nodiscard]] on::OrderNet &ordernet() { return *ordernet_; }
   [[nodiscard]] bool has_orient() const { return orient_ != nullptr; }
@@ -120,7 +138,7 @@ class ModelSet {
   // and OrderNet at the default: a formula cohort is long (many decode steps) and
   // would otherwise slow every page in the pipeline behind it.
   CudaStream ocr_stream_ = CudaStream::high_priority();
-  CudaStream formula_stream_, table_stream_;
+  CudaStream formula_stream_, table_stream_, order_stream_;
   std::array<std::unique_ptr<LayoutLane>, kLanes> lanes_;
   std::unique_ptr<TextDet> det_;
   CropBatch det_crops_;

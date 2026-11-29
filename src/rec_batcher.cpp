@@ -1,10 +1,15 @@
 #include "rec_batcher.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <unordered_map>
+#include <string>
+#include <cmath>
+#include <array>
 #include <numeric>
 #include <stdexcept>
 
-#include "rec_profiles.h"
+#include "core/common/geometry/perspective.h"
 #include "core/kernels/kernels.h"
 #include "core/recognition/ctc_decode.h"
 #include "core/recognition/rec_geometry.h"
@@ -15,19 +20,19 @@ namespace hp {
 bool RecBatcher::load(const std::string &plan, const std::string &dict) {
   engine_ = std::make_unique<hp::core::engine::TrtEngine>(plan);
   if (!engine_->load()) return false;
-  // A context per width band (rec_profiles.h), sharing one arena: batches change band often.
-  if (!engine_->use_profile_contexts(nullptr)) return false;
+  if (engine_->output_type() != nvinfer1::DataType::kHALF)
+    throw std::runtime_error(plan + ": the recogniser's logits must be FP16; rebuild the plan (delete it)");
   nvinfer1::Dims d{};
   d.nbDims = 4;
   d.d[0] = 1;
   d.d[1] = 3;
   d.d[2] = kH;
-  d.d[3] = kRecProfiles[0].max_w;  // profile 0 is active after load
+  d.d[3] = 320;
   int seq = 0;
   engine_->probe_output_dims(d, seq, classes_);
   labels_.push_back("blank");
   if (!hp::core::recognition::load_label_dict(dict, labels_)) return false;
-  if ((int)labels_.size() != classes_) throw std::runtime_error("rec dict/model class mismatch");
+  if ((int)labels_.size() != classes_) throw std::runtime_error("rec dict/model class mismatch: " + std::to_string(labels_.size() - 2) + " dictionary entries (+ blank, space) vs " + std::to_string(classes_) + " model classes in " + plan + " (output rank " + std::to_string(engine_->get_output_dims().nbDims) + ")");
   const std::vector<uint8_t> mask = non_cjk_class_mask(labels_);
   d_non_cjk_ = hp::core::CudaPtr<uint8_t>(mask.size());
   CUDA_CHECK(cudaMemcpy(d_non_cjk_.get(), mask.data(), mask.size(), cudaMemcpyHostToDevice));
@@ -44,47 +49,90 @@ TextRecognizer::Texts RecBatcher::run(const hp::core::GpuImage &img, const std::
   return collect();
 }
 
+namespace {
+
+// A line wider than kMaxW (after scaling to height kH) is recognised in pieces of at most
+// kPieceW columns that overlap by kPieceOverlap (about two glyph heights), and stitched by
+// position (collect). Squeezing it to kMaxW instead blurs small print on wide pages.
+constexpr int kPieceW = 1984, kPieceOverlap = 96;
+
+hp::core::Box lerp_quad(const std::array<std::array<float, 2>, 4> &q, float a, float b) {
+  auto at = [](const std::array<float, 2> &p, const std::array<float, 2> &r, float t) {
+    return std::array<int, 2>{static_cast<int>(std::lround(p[0] + (r[0] - p[0]) * t)),
+                              static_cast<int>(std::lround(p[1] + (r[1] - p[1]) * t))};
+  };
+  hp::core::Box o{};
+  o.pts = {at(q[0], q[1], a), at(q[0], q[1], b), at(q[3], q[2], b), at(q[3], q[2], a)};
+  return o;
+}
+
+}  // namespace
+
 void RecBatcher::enqueue(const hp::core::GpuImage &img, std::span<const RecGroup> groups, cudaStream_t s) {
   bs_.clear();
-  slot_out_.clear();
+  piece_.clear();
   n_out_ = 0;
   size_t in_total = 0, rows_total = 0;
-  std::vector<const hp::core::Box *> slot_box;  // packed line -> its box
-  // Each group is packed on its own: lines sorted by exact width, then packed
-  // under the column budget. slot_out_ maps a packed line to its output index.
+  std::vector<hp::core::Box> slot_box;  // packed piece -> the box it reads
+  // Each group is packed on its own: pieces sorted by exact width, then packed into the
+  // profile of their width band. piece_ maps a packed piece to its output line.
   for (const RecGroup &grp : groups) {
     const std::vector<hp::core::Box> &boxes = *grp.boxes;
-    const int n = (int)boxes.size();
-    std::vector<int> w(n), order(n);
-    for (int i = 0; i < n; ++i) {
-      const int rw = std::min(hp::core::recognition::rec_input_width(boxes[i], kH), kMaxW);
-      w[i] = std::max(48, (rw + 31) / 32 * 32);  // engine profile min width 48
+    struct Item {
+      hp::core::Box box;
+      Piece piece;
+      int w;
+    };
+    std::vector<Item> items;
+    items.reserve(boxes.size());
+    for (int i = 0; i < (int)boxes.size(); ++i) {
+      const auto ct = hp::core::compute_crop_transform(boxes[i], kH, 1 << 20);  // natural width
+      const int wn = std::max(ct.crop_width, hp::core::recognition::kMinRecWidth);
+      if (wn <= kMaxW) {
+        items.push_back({boxes[i], {n_out_ + i, 0, 1, 0.f, 1.f, wn}, std::max(48, (wn + 31) / 32 * 32)});
+        continue;
+      }
+      // The quad in reading order (compute_crop_transform reads a vertical box from its
+      // bottom-left corner), so each piece is a plain left-to-right quad.
+      const hp::core::Box &bx = boxes[i];
+      const int o[4] = {ct.vertical ? 3 : 0, ct.vertical ? 0 : 1, ct.vertical ? 1 : 2, ct.vertical ? 2 : 3};
+      std::array<std::array<float, 2>, 4> q;
+      for (int k = 0; k < 4; ++k) q[k] = {(float)bx[o[k]][0], (float)bx[o[k]][1]};
+      const int n = (wn - kPieceOverlap + kPieceW - kPieceOverlap - 1) / (kPieceW - kPieceOverlap);
+      const float len = (float)(wn + (n - 1) * kPieceOverlap) / n;  // piece width, columns
+      const float step = (len - kPieceOverlap) / wn, span = len / wn;
+      for (int k = 0; k < n; ++k) {
+        const float a = k * step, b = k + 1 == n ? 1.f : std::min(1.f, a + span);
+        const hp::core::Box pb = lerp_quad(q, a, b);
+        const int pw = std::max(hp::core::compute_crop_transform(pb, kH, kMaxW).crop_width, 48);
+        items.push_back({pb, {n_out_ + i, k, n, a, b, pw}, std::max(48, (pw + 31) / 32 * 32)});
+      }
     }
+    const int n = (int)items.size();
+    std::vector<int> order(n);
     std::iota(order.begin(), order.end(), 0);
-    std::ranges::stable_sort(order, {}, [&](int i) { return w[i]; });
-    const int slot0 = (int)slot_out_.size();
+    std::ranges::stable_sort(order, {}, [&](int i) { return items[i].w; });
+    const int slot0 = (int)piece_.size();
     for (int i = 0; i < n; ++i) {
-      slot_out_.push_back(n_out_ + order[i]);
-      slot_box.push_back(&boxes[order[i]]);
+      piece_.push_back(items[order[i]].piece);
+      slot_box.push_back(items[order[i]].box);
     }
-    // Lines ascend in width, so the batch's widest line is the one just added; the batch
-    // must fit the profile of that width (rec_profiles.h: <= 8192 columns, <= 32 lines).
+    // Pieces ascend in width: pack them under the column budget (<= kMaxBatch lines,
+    // lines x widest <= kColumnBudget; a single piece may be up to kMaxW wide).
     for (int beg = 0; beg < n;) {
-      int end = beg, W = 0, prof = 0;
-      while (end < n) {
-        const int nw = std::max(W, w[order[end]]);
-        const int np = rec_profile_for(nw);
-        if (end > beg && end - beg + 1 > kRecProfiles[np].max_b) break;
+      int end = beg, W = 0;
+      while (end < n && end - beg < kMaxBatch) {
+        const int nw = std::max(W, items[order[end]].w);
+        if (end > beg && (end - beg + 1) * nw > kColumnBudget) break;
         W = nw;
-        prof = np;
         ++end;
       }
-      bs_.push_back({slot0 + beg, slot0 + end, W, prof, in_total, rows_total, W / 8, grp.no_cjk});
+      bs_.push_back({slot0 + beg, slot0 + end, W, in_total, rows_total, W / 8, grp.no_cjk});
       in_total += (size_t)(end - beg) * 3 * kH * W;
       rows_total += (size_t)(end - beg) * (W / 8);
       beg = end;
     }
-    n_out_ += n;
+    n_out_ += (int)boxes.size();
   }
   if (n_out_ == 0) return;
   if (in_total > in_cap_) { d_in_.reset(in_total); in_cap_ = in_total; }
@@ -93,11 +141,11 @@ void RecBatcher::enqueue(const hp::core::GpuImage &img, std::span<const RecGroup
     h_idx_.reset(rows_total); h_score_.reset(rows_total);
     rows_cap_ = rows_total;
   }
-  // One launch: every line of every batch, straight into its batch's input tensor.
+  // One launch: every piece of every batch, straight into its batch's input tensor.
   crops_.clear();
   for (const auto &b : bs_)
     for (int j = b.beg; j < b.end; ++j)
-      crops_.add_rec_line(*slot_box[j], d_in_.get() + b.in_off + (size_t)(j - b.beg) * 3 * kH * b.W, b.W, kH);
+      crops_.add_rec_line(slot_box[j], d_in_.get() + b.in_off + (size_t)(j - b.beg) * 3 * kH * b.W, b.W, kH);
   crops_.launch(static_cast<const uint8_t *>(img.data), img.step, img.cols, img.rows, s);
 
   for (auto &b : bs_) {
@@ -108,7 +156,6 @@ void RecBatcher::enqueue(const hp::core::GpuImage &img, std::span<const RecGroup
     d.d[1] = 3;
     d.d[2] = kH;
     d.d[3] = b.W;
-    engine_->select_profile(b.profile, s);
     engine_->bind_io(d_in_.get() + b.in_off, d_out_.get());
     if (!engine_->infer_dynamic(d, s)) throw std::runtime_error("rec execute failed");
     b.T = engine_->get_output_dims().d[1];
@@ -126,11 +173,58 @@ TextRecognizer::Texts RecBatcher::collect() {
   Texts out(n_out_);
   if (n_out_ == 0) return out;
   CUDA_CHECK(cudaEventSynchronize(done_));
+  // Pieces of split lines: each decoded character with its position along the whole line
+  // (0..1), from its CTC time step (8 input columns per step) within its piece.
+  struct Glyph {
+    float at;
+    int piece;
+    std::string text;
+    float score;
+  };
+  std::unordered_map<int, std::vector<Glyph>> split;
   for (const auto &b : bs_)
-    for (int j = b.beg; j < b.end; ++j)
-      out[slot_out_[j]] = hp::core::recognition::ctc_greedy_decode(
-          h_idx_.get() + b.row_off + (size_t)(j - b.beg) * b.T, h_score_.get() + b.row_off + (size_t)(j - b.beg) * b.T,
-          b.T, labels_);
+    for (int j = b.beg; j < b.end; ++j) {
+      const int *idx = h_idx_.get() + b.row_off + (size_t)(j - b.beg) * b.T;
+      const float *sc = h_score_.get() + b.row_off + (size_t)(j - b.beg) * b.T;
+      const Piece &p = piece_[j];
+      if (p.count == 1) {
+        out[p.out] = hp::core::recognition::ctc_greedy_decode(idx, sc, b.T, labels_);
+        continue;
+      }
+      std::vector<Glyph> &g = split[p.out];
+      for (int t = 0, last = -1; t < b.T; last = idx[t], ++t)
+        if (idx[t] != last && idx[t] != 0 && idx[t] < (int)labels_.size()) {
+          const float u = std::min(1.f, (t + 0.5f) * 8.f / p.width);
+          g.push_back({p.a + u * (p.b - p.a), p.index, labels_[idx[t]], sc[t]});
+        }
+    }
+  // Stitch: piece k keeps its characters between the middles of its overlaps with its
+  // neighbours, so a character in an overlap is taken once, from the piece that sees it
+  // further from its edge.
+  std::unordered_map<int, std::vector<std::pair<float, float>>> spans;
+  for (const Piece &p : piece_)
+    if (p.count > 1) {
+      auto &v = spans[p.out];
+      v.resize(p.count);
+      v[p.index] = {p.a, p.b};
+    }
+  for (auto &[line, glyphs] : split) {
+    const auto &v = spans[line];
+    std::ranges::stable_sort(glyphs, {}, &Glyph::at);
+    std::string text;
+    float score = 0;
+    int kept = 0;
+    for (const Glyph &g : glyphs) {
+      const float lo = g.piece == 0 ? -1.f : 0.5f * (v[g.piece - 1].second + v[g.piece].first);
+      const float hi = g.piece + 1 == (int)v.size() ? 2.f : 0.5f * (v[g.piece].second + v[g.piece + 1].first);
+      if (g.at < lo || g.at >= hi) continue;
+      text += g.text;
+      score += g.score;
+      ++kept;
+    }
+    out[line] = {std::move(text), kept ? score / kept : 0.f};
+  }
+  split_lines_run += (int)split.size();
   batches_run += (int)bs_.size();
   lines_run += n_out_;
   n_out_ = 0;

@@ -24,6 +24,8 @@ struct PlanSpec {
   ModelGroup group;
   std::vector<Profile> profiles;
   double workspace_gb = 2.0;
+  std::string ocr_tier = {};  // PP-OCRv6 tier of a det / rec plan ("tiny", "small", "medium"); "" = not tiered
+  bool ocr_rec = false;       // a recognizer plan (follows the rec tier), else a detector plan
   std::string variant = {};  // precision variant ("fp16", "int8") for models that have several; "" = the only one
   // Built and loaded only when its ONNX is in the models dir (a model the HF repo may not carry yet).
   bool optional = false;
@@ -45,10 +47,23 @@ struct PlanSpec {
   int len_axis = 0;
 };
 
-// PP-OCR rec plans: the default column-budget recogniser loads the logits plan (profile 0 only);
-// the width-bucket recogniser (--rec bucket) the softmax plan with its fixed CUDA-graph profiles.
-inline constexpr const char *kRecLogitsPlan = "rec_small_logits_fp16.plan";
-inline constexpr const char *kRecProbsPlan = "rec_small_fp16.plan";
+// PP-OCRv6 text detection + recognition come in three tiers (tiny 0.4M + 1.1M parameters, small
+// 2.5M + 5.3M, medium ~15M + 19M), chosen separately for the detector and the recognizer (ModelConfig::det_tier / rec_tier,
+// --det-model / --rec-model, --ocr-model for both). ONNX in the
+// model repo: det_<t>.onnx, rec_<t>.onnx (small keeps its first names, det_small_fp16.onnx /
+// rec_small_fp16.onnx); dictionary keys_<t>.txt (medium shares small's 18,708 characters, tiny has
+// its own 6,904). Plans: det_<t>_fp16.plan; rec_<t>_logits_fp16.plan for the default column-budget
+// recogniser, rec_<t>_fp16.plan (softmax, fixed CUDA-graph profiles) for --rec bucket.
+inline const std::vector<std::string> &ocr_tiers() {
+  static const std::vector<std::string> t = {"tiny", "small", "medium"};
+  return t;
+}
+inline std::string det_onnx(const std::string &t) { return t == "small" ? "det_small_fp16.onnx" : "det_" + t + ".onnx"; }
+inline std::string rec_onnx(const std::string &t) { return t == "small" ? "rec_small_fp16.onnx" : "rec_" + t + ".onnx"; }
+inline std::string det_plan(const std::string &t) { return "det_" + t + "_fp16.plan"; }
+inline std::string rec_logits_plan(const std::string &t) { return "rec_" + t + "_logits_fp16.plan"; }
+inline std::string rec_probs_plan(const std::string &t) { return "rec_" + t + "_fp16.plan"; }
+inline std::string rec_keys(const std::string &t) { return t == "tiny" ? "keys_tiny.txt" : "keys_small.txt"; }
 // D-FINE layout, built with an all-FP16 backbone (PlanSpec::fp16_scopes).
 inline constexpr const char *kLayoutPlan = "dfine_960_fp16bb.plan";
 
@@ -64,6 +79,7 @@ const std::vector<PlanSpec> &plan_specs();
 struct ModelAsset {
   std::string path;
   ModelGroup group;
+  std::string ocr_tier = {};  // only for this PP-OCRv6 recognizer tier ("" = always)
 };
 const std::vector<ModelAsset> &model_assets();
 

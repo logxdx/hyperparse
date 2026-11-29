@@ -5,15 +5,13 @@
 #include <cstring>
 #include <stdexcept>
 
+#include "multi_resize.h"
 #include "core/common/cuda/cuda_check.h"
 
 namespace hp {
 namespace {
 
 constexpr int kSide = 224;
-constexpr int kShort = 256;
-constexpr float kMean[3] = {0.485f, 0.456f, 0.406f};  // R, G, B
-constexpr float kStd[3] = {0.229f, 0.224f, 0.225f};
 constexpr int kLabels[4] = {0, 90, 180, 270};
 
 nvinfer1::Dims dims4(int64_t a, int64_t b, int64_t c, int64_t d) {
@@ -30,44 +28,25 @@ bool DocOrient::load(const std::string &plan_path) {
   if (!engine_->load()) return false;
   d_in_.reset(3 * kSide * kSide);
   d_out_.reset(4);
-  h_in_.resize(3 * kSide * kSide);
+  h_out_.reset(4);
   if (!engine_->set_input_shape("x", dims4(1, 3, kSide, kSide))) return false;
   engine_->set_tensor_address("x", d_in_.get());
   engine_->set_tensor_address("fetch_name_0", d_out_.get());
   return true;
 }
 
-OrientResult DocOrient::classify(const uint8_t *bgr, int w, int h, cudaStream_t stream) {
-  // Resize so the short side is 256 (cv2.resize to (round(w*s), round(h*s)), INTER_LINEAR:
-  // src = (dst + 0.5) * src_len / dst_len - 0.5, clamped), then take the centred 224 x 224.
-  const double s = static_cast<double>(kShort) / std::min(w, h);
-  const int rw = std::max(1, static_cast<int>(std::lround(w * s))), rh = std::max(1, static_cast<int>(std::lround(h * s)));
-  const int ox = std::max(0, (rw - kSide) / 2), oy = std::max(0, (rh - kSide) / 2);
-  const double fx = static_cast<double>(w) / rw, fy = static_cast<double>(h) / rh;
-  const size_t plane = static_cast<size_t>(kSide) * kSide;
-  std::fill(h_in_.begin(), h_in_.end(), 0.f);
-  for (int y = 0; y < std::min(kSide, rh); ++y) {
-    const double sy = std::clamp((y + oy + 0.5) * fy - 0.5, 0.0, static_cast<double>(h - 1));
-    const int y0 = static_cast<int>(sy), y1 = std::min(y0 + 1, h - 1);
-    const float wy = static_cast<float>(sy - y0);
-    for (int x = 0; x < std::min(kSide, rw); ++x) {
-      const double sx = std::clamp((x + ox + 0.5) * fx - 0.5, 0.0, static_cast<double>(w - 1));
-      const int x0 = static_cast<int>(sx), x1 = std::min(x0 + 1, w - 1);
-      const float wx = static_cast<float>(sx - x0);
-      const uint8_t *p00 = bgr + (static_cast<size_t>(y0) * w + x0) * 3, *p01 = bgr + (static_cast<size_t>(y0) * w + x1) * 3;
-      const uint8_t *p10 = bgr + (static_cast<size_t>(y1) * w + x0) * 3, *p11 = bgr + (static_cast<size_t>(y1) * w + x1) * 3;
-      for (int c = 0; c < 3; ++c) {  // c: RGB channel; BGR source index 2 - c
-        const int k = 2 - c;
-        const float v = (1 - wy) * ((1 - wx) * p00[k] + wx * p01[k]) + wy * ((1 - wx) * p10[k] + wx * p11[k]);
-        h_in_[c * plane + static_cast<size_t>(y) * kSide + x] = (v / 255.f - kMean[c]) / kStd[c];
-      }
-    }
-  }
-  CUDA_CHECK(cudaMemcpyAsync(d_in_.get(), h_in_.data(), h_in_.size() * sizeof(float), cudaMemcpyHostToDevice, stream));
+OrientResult DocOrient::classify(const uint8_t *page_dev, int w, int h, cudaStream_t stream) {
+  // Short side to 256 (cv2 INTER_LINEAR, half-pixel centres), centred 224 x 224, RGB, ImageNet
+  // mean / std: doc_ori_spec. It was a CPU loop over the host page before the upload (with the GPU
+  // thread waiting on it); float coordinates instead of double, decisions unchanged on the
+  // rotation benchmarks.
+  ResizeTable t;
+  t.add(doc_ori_spec(w, h, d_in_.get()));
+  launch_multi_resize(page_dev, static_cast<size_t>(w) * 3, w, h, t, stream);
   if (!engine_->execute(stream)) throw std::runtime_error("DocOrient: execute failed");
-  float p[4];
-  CUDA_CHECK(cudaMemcpyAsync(p, d_out_.get(), sizeof p, cudaMemcpyDeviceToHost, stream));
+  CUDA_CHECK(cudaMemcpyAsync(h_out_.get(), d_out_.get(), 4 * sizeof(float), cudaMemcpyDeviceToHost, stream));
   CUDA_CHECK(cudaStreamSynchronize(stream));
+  const float *p = h_out_.get();
   const int k = static_cast<int>(std::max_element(p, p + 4) - p);
   return {kLabels[k], p[k]};
 }

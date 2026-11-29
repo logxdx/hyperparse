@@ -18,6 +18,8 @@ struct ModelNeeds {
   std::string tables_precision = "fp16";  // fp16 | int8
   std::string order_precision = "fp16";   // fp16 | int8
   bool rec_probs = false;  // the width-bucket recogniser's softmax plan instead of the logits plan
+  std::string det_tier = "tiny";  // PP-OCRv6 text detector: tiny | small | medium
+  std::string rec_tier = "tiny";  // PP-OCRv6 text recognizer: tiny | small | medium
 };
 
 // Returns a directory for ModelConfig::dir holding every plan and asset `needs`

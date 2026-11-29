@@ -34,6 +34,12 @@ struct ServerConfig {
   int max_pages = 2000;       // 0 = no limit
   int shutdown_grace_s = 30;
   bool warmup = true;         // load + warm up before listening (first request at steady state)
+  // --models as given (empty = the Hugging Face cache): prepare_models() turns engine.models.dir
+  // into the engine folder; POST /models/config prepares other models from this again.
+  std::string models_arg;
+  // --prepare-only: download and build the models engine.models asks for, print their folder,
+  // exit (how POST /models/config prepares new models: in a fresh process, free of CUDA).
+  bool prepare_only = false;
 
   EngineConfig engine;
 };

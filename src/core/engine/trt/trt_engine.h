@@ -41,18 +41,12 @@ public:
   // (e.g. rec with small/large profiles) use this for better kernel selection.
   void select_profile(int profile_idx, cudaStream_t stream = 0);
 
+  // Data type of the (first) output tensor.
+  [[nodiscard]] nvinfer1::DataType output_type() const;
+
   // Returns the number of optimization profiles in the engine.
   [[nodiscard]] int num_profiles() const noexcept;
 
-  // One execution context per optimization profile, all sharing one device-memory
-  // arena (the largest any profile needs), in place of the single context. After
-  // this, select_profile() only switches the active context: no
-  // setOptimizationProfileAsync per call, which cost the column-budget rec ~10% of
-  // its pages/s when it changed profile from batch to batch. The contexts share
-  // scratch memory, so they must run one at a time (one stream, as rec does).
-  // Call once, after load(). Returns false (and keeps the single context) if an
-  // allocation fails.
-  bool use_profile_contexts(cudaStream_t stream);
 
   [[nodiscard]] nvinfer1::Dims get_output_dims() const noexcept;
 
@@ -155,11 +149,6 @@ private:
   // pointer after select_profile() -> garbage / illegal address.
   std::unordered_map<std::string, void *> extra_addrs_;
 
-  // use_profile_contexts(): the inactive profiles' contexts (the active one is in
-  // context_; its slot here is empty), their last input shapes, and the arena they share.
-  std::vector<std::unique_ptr<nvinfer1::IExecutionContext>> profile_ctx_;
-  std::vector<nvinfer1::Dims> profile_dims_;
-  void *shared_arena_ = nullptr;
 };
 
 } // namespace hp::core::engine

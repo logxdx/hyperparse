@@ -9,6 +9,7 @@
 #include <string>
 
 #include "bootstrap.h"
+#include "model_set.h"
 #include "model_store.h"
 #include "routes.h"
 #include "core/common/log/logger.h"
@@ -17,11 +18,11 @@ int main(int argc, char **argv) try {
   std::setlocale(LC_CTYPE, "C.UTF-8");
   hp::server::ServerConfig cfg = hp::server::parse_server_config(argc, argv);
   // Before the Engine: downloads/builds missing models in a child process.
-  cfg.engine.models.dir = hp::prepare_models(cfg.engine.models.dir, {cfg.engine.models.ocr, cfg.engine.models.formula, cfg.engine.models.tables,
-                                                                         cfg.engine.models.ordernet,
-                                                                         cfg.engine.models.tables_precision,
-                                                                         cfg.engine.models.order_precision,
-                                                                       cfg.engine.models.rec == hp::RecMode::kWidthBucket});
+  cfg.engine.models.dir = hp::prepare_models(cfg.engine.models.dir, hp::model_needs(cfg.engine.models));
+  if (cfg.prepare_only) {
+    std::printf("%s\n", cfg.engine.models.dir.c_str());
+    return 0;
+  }
 
   // First: the Engine forks its page-worker supervisor, which must happen
   // before any other thread exists (render_pool.h).

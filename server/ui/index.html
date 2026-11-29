@@ -121,7 +121,24 @@ section.out { display: flex; flex-direction: column; min-height: 0; }
       <label>Formulas
         <select id="formulas"><option value="1" selected>on</option><option value="0">off</option></select>
       </label>
+      <label>Tables
+        <select id="tables"><option value="1" selected>LayoutNet</option><option value="0">text geometry</option></select>
+      </label>
+      <label>Reading order
+        <select id="order"><option value="1" selected>OrderNet</option><option value="0">XY-cut</option></select>
+      </label>
       <button id="go" class="primary" disabled>Parse</button>
+    </div>
+    <div class="card opts">
+      <div class="k" style="color:var(--text);font-weight:600">OCR models</div>
+      <label>Detector
+        <select id="det"><option>tiny</option><option>small</option><option>medium</option></select>
+      </label>
+      <label>Recognizer
+        <select id="rec"><option>tiny</option><option>small</option><option>medium</option></select>
+      </label>
+      <button id="apply" disabled>Apply</button>
+      <div id="switch" style="color:var(--muted);font-size:12px;min-height:18px"></div>
     </div>
     <div class="card stats">
       <div class="stat"><div class="k">Pages</div><div class="v" id="s-pages">–</div></div>
@@ -165,13 +182,46 @@ async function refreshStatus() {
     if (g && g.used_mib) items.push(pill(`GPU ${gib(g.used_mib)} used`));
     const q = m.queue || {};
     if (q.running || q.waiting) items.push(pill(`queue ${q.running} running · ${q.waiting} waiting`, "warn"));
+    const c = m.config || {};
+    if (c.det_model) items.push(pill(`OCR: ${c.det_model} det · ${c.rec_model} rec`));
     box.replaceChildren(...items);
+    showModels(c, m.model_switch || {});
   } catch (e) {
     box.replaceChildren(pill("server unreachable", "err"));
   }
 }
+// ── OCR models (POST /models/config) ──────────────────────────────────────
+let modelsDirty = false, switching = false;
+function showModels(c, sw) {
+  if (!c.ocr && c.ocr !== undefined) { $("apply").disabled = true; $("switch").textContent = "OCR is off on this server"; return; }
+  if (!modelsDirty && c.det_model) { $("det").value = c.det_model; $("rec").value = c.rec_model; }
+  switching = sw.state === "preparing" || sw.state === "loading";
+  const box = $("switch");
+  if (switching) box.textContent = `${sw.state} ${sw.det_model} det · ${sw.rec_model} rec: ${sw.message}`;
+  else if (sw.state === "failed") box.textContent = `switch failed: ${sw.message}`;
+  else if (sw.state === "done" && !modelsDirty) box.textContent = "models switched";
+  else if (!modelsDirty) box.textContent = "";
+  box.style.color = sw.state === "failed" ? "var(--err)" : "var(--muted)";
+  $("apply").disabled = switching || !modelsDirty;
+  $("go").disabled = switching || state.running || !state.file;
+}
+["det", "rec"].forEach((id) => $(id).addEventListener("change", () => {
+  modelsDirty = true; $("apply").disabled = switching; $("switch").textContent = "not applied yet";
+}));
+$("apply").addEventListener("click", async () => {
+  $("apply").disabled = true;
+  try {
+    const r = await fetch(`/models/config?det=${$("det").value}&rec=${$("rec").value}`, { method: "POST" });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error ? j.error.message : r.statusText);
+    modelsDirty = false;
+  } catch (e) { $("switch").textContent = "switch failed: " + (e.message || e); }
+  refreshStatus();
+});
+
 refreshStatus();
 setInterval(() => { if (!state.running) refreshStatus(); }, 5000);
+setInterval(() => { if (switching) refreshStatus(); }, 1000);
 
 // ── file choice ───────────────────────────────────────────────────────────
 const drop = $("drop");
@@ -179,7 +229,7 @@ function choose(f) {
   if (!f) return;
   state.file = f;
   $("fname").textContent = `${f.name} · ${(f.size / 1048576).toFixed(1)} MB`;
-  $("go").disabled = state.running;
+  $("go").disabled = state.running || switching;
 }
 drop.addEventListener("click", () => $("file").click());
 drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") $("file").click(); });
@@ -208,7 +258,8 @@ $("go").addEventListener("click", async () => {
   Object.assign(state, { pages: [], total: 0, stats: null, running: true, t0: performance.now() });
   $("go").disabled = true; $("copy").disabled = true; $("dl").disabled = true;
   setMsg("uploading…"); updateStats(); render();
-  const q = new URLSearchParams({ ocr: $("ocr").value, dpi: $("dpi").value, formulas: $("formulas").value });
+  const q = new URLSearchParams({ ocr: $("ocr").value, dpi: $("dpi").value, formulas: $("formulas").value,
+                                  tables: $("tables").value, order: $("order").value });
   let timer = setInterval(updateStats, 250);
   try {
     const resp = await fetch("/parse/stream?" + q, { method: "POST", headers: { "Content-Type": "application/pdf" }, body: state.file });

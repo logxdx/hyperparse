@@ -197,6 +197,33 @@ void Engine::unload() {
   unload_locked(false);
 }
 
+ModelConfig Engine::models() const {
+  std::lock_guard l(state_mu_);
+  return cfg_.models;
+}
+
+void Engine::reconfigure(const ModelConfig &m) {
+  Activity a(*this);
+  Exclusive x(*this);
+  const ModelConfig old = cfg_.models;
+  unload_locked(false);
+  auto use = [&](const ModelConfig &c) {
+    {
+      std::lock_guard l(state_mu_);
+      cfg_.models = c;
+    }
+    load_locked();
+    models_->warmup();
+  };
+  try {
+    use(m);
+  } catch (...) {
+    unload_locked(false);
+    use(old);  // throws if even the old models no longer load
+    throw;
+  }
+}
+
 bool Engine::loaded() const {
   std::lock_guard l(state_mu_);
   return loaded_;

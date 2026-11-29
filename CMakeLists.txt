@@ -127,6 +127,7 @@ set_source_files_properties(${HP_CORE_SOURCES} PROPERTIES COMPILE_OPTIONS "-w")
 add_library(hp_core STATIC
   ${HP_CORE_SOURCES}
   src/multi_resize.cu
+  src/tablenet/features.cu
   src/dfine_layout.cpp
   src/orient.cpp
   src/style_md.cpp
@@ -207,9 +208,13 @@ add_executable(render_pool_test tests/render_pool_test.cpp)
 target_link_libraries(render_pool_test PRIVATE hp_core)
 set_target_properties(render_pool_test PROPERTIES BUILD_RPATH "${TRT_LIB_DIR};${PDFIUM_DIR}/lib")
 
-add_executable(rec_profiles_test tests/rec_profiles_test.cpp)
-target_include_directories(rec_profiles_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_compile_options(rec_profiles_test PRIVATE -O2 -Wall -Wextra)
+add_executable(tablenet_gpu_inputs_test tests/tablenet_gpu_inputs_test.cu)
+target_link_libraries(tablenet_gpu_inputs_test PRIVATE hp_core)
+set_target_properties(tablenet_gpu_inputs_test PROPERTIES BUILD_RPATH "${TRT_LIB_DIR};${PDFIUM_DIR}/lib")
+add_executable(rec_engine_bench tests/rec_engine_bench.cpp)
+target_link_libraries(rec_engine_bench PRIVATE hp_core)
+target_compile_options(rec_engine_bench PRIVATE -O2 -Wall -Wextra)
+set_target_properties(rec_engine_bench PROPERTIES BUILD_RPATH "${TRT_LIB_DIR};${PDFIUM_DIR}/lib")
 add_executable(table_fix_test tests/table_fix_test.cpp)
 target_link_libraries(table_fix_test PRIVATE hp_core)
 target_compile_options(table_fix_test PRIVATE -O2 -Wall -Wextra)

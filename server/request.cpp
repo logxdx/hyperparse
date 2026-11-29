@@ -113,8 +113,8 @@ bool read_parse_request(const drogon::HttpRequestPtr &req, const ServerContext &
                         const Callback &cb) {
   // Unknown parameters are rejected, not ignored: a typo such as ?ocr_mode=all
   // would otherwise silently run with defaults.
-  static const std::set<std::string> kParseParams = {"ocr", "dpi", "formulas", "markdown", "format"};
-  static const std::set<std::string> kStreamParams = {"ocr", "dpi", "formulas", "markdown"};
+  static const std::set<std::string> kParseParams = {"ocr", "dpi", "formulas", "tables", "order", "markdown", "format"};
+  static const std::set<std::string> kStreamParams = {"ocr", "dpi", "formulas", "tables", "order", "markdown"};
   const auto &allowed = stream ? kStreamParams : kParseParams;
   const auto params = query_params(req);
   for (const auto &[k, v] : params)
@@ -141,6 +141,10 @@ bool read_parse_request(const drogon::HttpRequestPtr &req, const ServerContext &
   }
   if (const auto &v = param("formulas"); !v.empty() && !parse_bool(v, out.opt.formulas))
     return reply_400(cb, "INVALID_PARAMETER", "formulas must be 0/1/true/false"), false;
+  if (const auto &v = param("tables"); !v.empty() && !parse_bool(v, out.opt.tables))
+    return reply_400(cb, "INVALID_PARAMETER", "tables must be 0/1/true/false"), false;
+  if (const auto &v = param("order"); !v.empty() && !parse_bool(v, out.opt.ordernet))
+    return reply_400(cb, "INVALID_PARAMETER", "order must be 0/1/true/false"), false;
   if (const auto &v = param("markdown"); !v.empty() && !parse_bool(v, out.with_markdown))
     return reply_400(cb, "INVALID_PARAMETER", "markdown must be 0/1/true/false"), false;
   if (const auto &v = param("format"); !v.empty()) {
