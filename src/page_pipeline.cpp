@@ -811,6 +811,10 @@ class PagePipeline::Impl {
     st.det_boxes += ocr.det_boxes;
     st.rec_boxes += ocr.rec_boxes;
     st.direct_rec_boxes += ocr.direct_rec_boxes;
+    st.script_lines += ocr.script_lines;
+    st.script_reads += ocr.script_reads;
+    st.script_replaced += ocr.script_replaced;
+    st.script_ms += ocr.script_ms;
     if (region_det) {
       ++st.region_det_pages;
       st.region_det_canvas_px += ocr.canvas_px;

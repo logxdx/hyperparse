@@ -40,6 +40,8 @@ struct OcrPageResult {
   int det_boxes = 0, rec_boxes = 0, direct_rec_boxes = 0;
   double canvas_px = 0;      // region det canvas area
   double det_ms = 0, rec_ms = 0;  // GPU-thread time in the det and rec phases (launch + wait)
+  int script_lines = 0, script_reads = 0, script_replaced = 0;  // script router (script_router.h)
+  double script_ms = 0;
 };
 
 // One page's OCR, run in three phases on models.ocr_stream() so that the GPU

@@ -34,6 +34,7 @@ large GPU and a Python runtime. hyperparse is built to do the same job on a sing
 | Layout | Finds 12 region types on every page: text, title, table, picture, formula, caption, code, stamp, chemical structure, footnote, page header and page footer. |
 | Text | Keeps the PDF's text layer where it is usable and runs OCR elsewhere, per page or per region. Scans that are sideways or upside down are turned upright first, and so are pages whose text runs sideways, such as a landscape table on a portrait page. |
 | OCR models | PP-OCRv6 in three sizes (tiny, small, medium), chosen separately for text detection and recognition. Tiny is the default. |
+| Scripts | Lines in scripts PP-OCRv6 does not read (Cyrillic, Greek, Arabic, Hebrew, Indic scripts, Thai, Lao, Khmer, Hangul, Armenian, Georgian, Ethiopic, ...) are read again by Indra OCR's recognizers (see [Script router](#script-router)). |
 | Reading order | OrderNet orders the lines on each page and groups them into paragraphs, headings and lists. XY-cut ordering is available as a fallback. |
 | Tables | LayoutNet recovers rows, columns, spanning cells and header rows, written as HTML inside the Markdown and cleaned up the way LiteParse does. Ruled tables take their structure from a table-cell detector instead (see [Table-cell detector](#table-cell-detector)). Without LayoutNet, tables are built from the text positions. |
 | Formulas | Display formulas become LaTeX. Inline math in PDFs made with TeX is read from the PDF's glyphs. |
@@ -84,6 +85,7 @@ hyperparse <in.pdf> [options]
 | `--no-tables` | Build tables from text positions instead of the LayoutNet model. |
 | `--table-model auto\|cells\|layoutnet` | Which model gives table structure. `auto` (default) uses the table-cell detector for ruled tables when it is installed and LayoutNet for the rest; `cells` uses the detector for every table; `layoutnet` never uses it. Server: `table_model=` per request, `--table-model` for the default. |
 | `--no-ordernet` | Use XY-cut reading order instead of the OrderNet model. |
+| `--no-scripts` | Keep PP-OCRv6's reading of every OCR line instead of re-reading lines in other scripts with Indra OCR (the [script router](#script-router)). Server: the same flag. |
 | `--gpu-memory auto\|full` | `auto` leaves out the formula model, then LayoutNet, if the GPU has too little free memory (default). `full` loads everything. |
 | `--models DIR` | Use model files from a local folder instead of Hugging Face. |
 | `--prepare-models` | Download the models, build the engines and exit. |
@@ -105,6 +107,40 @@ before the detector was added (offline), every table is LayoutNet's.
 | 270 synthetic tables: clean, text layer, scan (TEDS) | 0.830, 0.817, 0.583 | **0.845, 0.831, 0.598** |
 | olmOCR-bench table tests | 75.3 | **76.4** |
 | OmniParseBench (tables_derived) | 76.0 (76.8) | 76.1 (76.9) |
+
+### Script router
+
+PP-OCRv6's dictionaries cover Latin, Chinese, Japanese and a little Greek, so OCR lines in other scripts used to come out
+as Latin-looking or Chinese noise. The script router reads them again with [Indra OCR 1.2](https://huggingface.co/datalab-to/indra-ocr)'s
+recognizers (`indra/` in the models repo, TensorRT, about 26 MB of weights):
+
+1. every OCR line is cropped on the GPU as Indra's ink map, and Indra's script classifier sorts the lines into four
+   groups: base (Latin, Greek, Cyrillic, Devanagari, Bengali), CJK (with Hangul), right-to-left (Arabic, Hebrew, ...)
+   and world (the other Indic scripts, Thai, Lao, Khmer, Myanmar, Armenian, Georgian, Ethiopic, ...);
+2. the group's recognizer reads CJK, right-to-left and world lines, and Indra's base recognizer reads the base lines
+   PP-OCRv6 is unsure of. Each recognizer reads a page's 8 widest candidates first and the rest only if one of them is
+   in another script, so a Latin page costs at most a few reads;
+3. a reading replaces PP-OCRv6's only when its script is one PP-OCRv6 does not read (not Latin, Han, kana or digits
+   and punctuation) and has at least two letters of it. Right-to-left readings are put in logical order.
+
+hp's own text detector is kept: it finds the lines of every script; only the recognition was missing. `--no-scripts`
+turns the router off. Small OCR tier, same server and settings:
+
+| Benchmark | Without | With the router |
+|---|---|---|
+| OmniParseBench | 77.1 | **78.2** |
+| — multilingual PDFs (`multiling_finepdfs`) | 62.7 | **78.6** |
+| — degraded copies (`synth_copies`) | 67.7 | **75.7** |
+| — real-document photos (`realdoc_pages`) | 74.2 | **77.5** |
+| ParseBench-2 | 61.4 | **61.7** |
+| ParseBench-1 | 56.1 | **56.2** |
+| olmOCR-bench | 65.9 | 65.9 |
+
+It costs about 9% of throughput on mixed documents, 16% on all-OCR scans and nothing measurable on born-digital papers
+(merged300 84 → 77 pages/s, scans100 43 → 36, arxiv100 24.5 → 24.4), and about 400 MB more GPU memory at the peak.
+OCRia-nano-1's script router and recognizers (the same design) were compared on the same pages and line crops and
+read worse: OmniParseBench 77.3 instead of 77.8 on hp's lines, and a mean character error rate of 0.083 instead of
+0.056 over 20 non-Latin scripts.
 
 ### Extracting images and tables
 

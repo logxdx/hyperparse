@@ -19,6 +19,7 @@
 #include "formula.h"
 #include "model_store.h"
 #include "orient.h"
+#include "script_router.h"
 #include "table_cells.h"
 #include "text_det.h"
 #include "text_recognizer.h"
@@ -46,6 +47,7 @@ struct ModelConfig {
   bool ordernet = true;          // load OrderNet (reading order and block structure)
   bool orient = true;            // load the page-orientation model when the models dir has it (orient.h)
   bool table_cells = true;       // load the table-cell detector when the models dir has it (table_cells.h)
+  bool scripts = true;           // load the script router when the models dir has it (script_router.h)
   std::string tables_precision = "fp16";  // LayoutNet plan: fp16 | int8
   std::string order_precision = "fp16";   // OrderNet plan: fp16 | int8
   RecMode rec = RecMode::kColumnBudget;
@@ -71,7 +73,7 @@ struct ModelLoadTimes {
   // Device memory each component took when it loaded (MiB; cudaMemGetInfo deltas, so
   // another process allocating at the same time skews them). Buffers that grow on
   // first use (page buffers, formula KV) show up in warmup_mib instead.
-  double layout_mib = 0, det_mib = 0, rec_mib = 0, orient_mib = 0, formula_mib = 0, tables_mib = 0, order_mib = 0;
+  double layout_mib = 0, det_mib = 0, rec_mib = 0, orient_mib = 0, router_mib = 0, formula_mib = 0, tables_mib = 0, order_mib = 0;
   double warmup_mib = 0;
 };
 
@@ -126,6 +128,8 @@ class ModelSet {
   [[nodiscard]] TableCells &cells() { return *cells_; }
   [[nodiscard]] bool has_orient() const { return orient_ != nullptr; }
   [[nodiscard]] DocOrient &orient() { return *orient_; }
+  [[nodiscard]] bool has_router() const { return router_ != nullptr; }
+  [[nodiscard]] ScriptRouter &router() { return *router_; }
   [[nodiscard]] TextDet &det() { return *det_; }
   [[nodiscard]] CropBatch &det_crops() { return det_crops_; }
   [[nodiscard]] TextRecognizer &rec() { return *rec_; }
@@ -152,6 +156,7 @@ class ModelSet {
   std::unique_ptr<TableCells> cells_;
   std::unique_ptr<on::OrderNet> ordernet_;
   std::unique_ptr<DocOrient> orient_;
+  std::unique_ptr<ScriptRouter> router_;
 };
 
 }  // namespace hp

@@ -83,6 +83,12 @@ ModelSet::ModelSet(const ModelConfig &cfg) : cfg_(cfg) {
       if (!orient_->load(d + "/doc_ori.plan")) throw std::runtime_error("orientation load failed: " + d);
       mark(load_times_.orient_mib);
     }
+    // Script router: optional (its plans exist only when the models dir carries indra/).
+    if (cfg_.scripts && std::ifstream(d + "/indra_script.plan").good() && std::ifstream(d + "/" + kRouterVocab).good()) {
+      router_ = std::make_unique<ScriptRouter>();
+      if (!router_->load(d)) throw std::runtime_error("script router load failed: " + d);
+      mark(load_times_.router_mib);
+    }
   }
   if (cfg_.formula) {
     t = Clock::now();
@@ -218,6 +224,16 @@ void ModelSet::warmup() {
     hp::core::CudaPtr<uint8_t> blank(static_cast<size_t>(300) * 400 * 3);
     CUDA_CHECK(cudaMemsetAsync(blank.get(), 255, static_cast<size_t>(300) * 400 * 3, ocr_stream_));
     (void)orient_->classify(blank.get(), 300, 400, ocr_stream_);
+  }
+  if (router_) {
+    // Every engine and profile once: a narrow and a wide line on a blank page, each read by every recognizer.
+    const int W = 2200, H = 200;
+    hp::core::CudaPtr<uint8_t> blank(static_cast<size_t>(W) * H * 3);
+    CUDA_CHECK(cudaMemsetAsync(blank.get(), 255, static_cast<size_t>(W) * H * 3, ocr_stream_));
+    const hp::core::GpuImage img{blank.get(), static_cast<size_t>(W) * 3, H, W};
+    std::vector<hp::core::Box> boxes = {hp::core::Box{{{{100, 50}, {400, 50}, {400, 80}, {100, 80}}}},
+                                        hp::core::Box{{{{10, 100}, {2190, 100}, {2190, 120}, {10, 120}}}}};
+    router_->warmup(img, boxes, ocr_stream_);
   }
   if (ordernet_) {
     // Two columns of four lines: one forward pass at a small N (runs on the assembly thread's stream).

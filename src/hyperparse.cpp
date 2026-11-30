@@ -47,6 +47,9 @@ constexpr const char *kUsage =
     "                         LayoutNet for the others; cells: the cell detector only;\n"
     "                         layoutnet: LayoutNet only\n"
     "  --no-ordernet          reading order by XY-cut instead of the OrderNet model\n"
+    "  --no-scripts           OCR lines in scripts PP-OCRv6 does not read (Cyrillic, Arabic,\n"
+    "                         Hebrew, Indic, Thai, Hangul, ...) keep its reading instead of\n"
+    "                         Indra OCR's (the script router)\n"
     "  --extract LIST         save layout regions as PNG: images (pictures, charts, chemical\n"
     "                         structures, stamps), tables, formulas, all, or class names\n"
     "                         (code-block, title, ...); comma-separated. Images are linked in\n"
@@ -114,6 +117,7 @@ Args parse_args(int argc, char **argv) {
     else if (k == "--no-formula") a.engine.models.formula = a.parse.formulas = false;
     else if (k == "--no-tables") a.engine.models.tables = a.parse.tables = false;
     else if (k == "--no-ordernet") a.engine.models.ordernet = a.parse.ordernet = false;
+    else if (k == "--no-scripts") a.engine.models.scripts = false;
     else if (k == "--tables-precision" || k == "--order-precision") {
       const std::string v = next();
       if (v != "fp16" && v != "int8") throw std::runtime_error(k + " fp16|int8");
@@ -172,6 +176,7 @@ void print_stats(const hp::ParseStats &s, int assembly_threads) {
                "  formulas: %d recognised in %d batches, %.1f ms each on the formula thread (%d decode step launches)\n"
                "  tables: %d pages with Table regions, %d tables (%d from the cell detector), %.1f ms per page on the assembly threads\n"
                "  reading order: OrderNet on %d pages, %.1f ms per page on the assembly threads (with Markdown)\n"
+               "  scripts: %d OCR lines classified, %d read by Indra OCR, %d replaced; %.1f ms per OCR page\n"
                "  bound: GPU thread waited %.0f ms for renders (%.0f%% of wall); formula thread busy %.0f ms (%.0f%%); "
                "%d assembly threads busy %.0f ms (%.0f%% of their time); drain after the GPU thread %.0f ms\n",
                s.pages, parse_ms, s.pages * 1000.0 / std::max(parse_ms, 1e-3), s.failed,
@@ -181,7 +186,8 @@ void print_stats(const hp::ParseStats &s, int assembly_threads) {
                s.region_det_pages, s.region_det_pages ? s.region_det_canvas_px / s.region_det_pages / 1e6 : 0.0,
                s.direct_rec_boxes, s.formulas, s.formula_batches, s.formulas ? s.formula_ms / s.formulas : 0.0,
                s.formula_steps, s.table_pages, s.model_tables, s.cell_tables, s.table_pages ? s.table_ms / s.table_pages : 0.0,
-               s.order_pages, s.order_pages ? s.order_ms / s.order_pages : 0.0, s.render_wait_ms,
+               s.order_pages, s.order_pages ? s.order_ms / s.order_pages : 0.0, s.script_lines, s.script_reads,
+               s.script_replaced, per_ocr(s.script_ms), s.render_wait_ms,
                100 * s.render_wait_ms / std::max(parse_ms, 1e-3), s.formula_busy_ms,
                100 * s.formula_busy_ms / std::max(parse_ms, 1e-3), assembly_threads, s.assembly_busy_ms,
                100 * s.assembly_busy_ms / std::max(parse_ms * assembly_threads, 1e-3), s.drain_ms);

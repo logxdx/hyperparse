@@ -133,6 +133,9 @@ add_library(hp_core STATIC
   src/orient.cpp
   src/table_cells.cpp
   src/table_cells.cu
+  src/script_router.cpp
+  src/script_router.cu
+  src/script_text.cpp
   src/style_md.cpp
   src/text_det.cpp
   src/pdf_render.cpp
@@ -226,6 +229,11 @@ add_executable(table_cells_test tests/table_cells_test.cpp)
 target_link_libraries(table_cells_test PRIVATE hp_core)
 target_compile_options(table_cells_test PRIVATE -O2 -Wall -Wextra)
 set_target_properties(table_cells_test PROPERTIES BUILD_RPATH "${TRT_LIB_DIR};${PDFIUM_DIR}/lib")
+
+add_executable(script_text_test tests/script_text_test.cpp)
+target_link_libraries(script_text_test PRIVATE hp_core)
+target_compile_options(script_text_test PRIVATE -O2 -Wall -Wextra)
+set_target_properties(script_text_test PROPERTIES BUILD_RPATH "${TRT_LIB_DIR};${PDFIUM_DIR}/lib")
 
 add_executable(table_fix_test tests/table_fix_test.cpp)
 target_link_libraries(table_fix_test PRIVATE hp_core)

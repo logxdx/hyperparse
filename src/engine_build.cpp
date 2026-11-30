@@ -458,6 +458,20 @@ std::vector<PlanSpec> make_specs() {
   PlanSpec cells{kCellsOnnx, kCellsPlan, ModelGroup::kTables, {{fixed("inputs_0", {1, 640, 640, 3})}}, 1.0};
   cells.optional = true;
   s.push_back(std::move(cells));
+  // Script router (script_router.h): Indra OCR 1.2's script classifier and recognizers, FP32, line ink maps
+  // [B, 1, H, W] + widths [B]. Two profiles (engine_build.h router_batch): narrow lines in larger batches, wide
+  // lines in small ones. H = 32, the base recognizer's window 96. Optional: only when the models dir has indra/.
+  for (const auto &[name, h] : std::initializer_list<std::pair<const char *, int64_t>>{
+           {"script", 32}, {"rec_base", 96}, {"rec_cjk", 32}, {"rec_rtl", 32}, {"rec_world", 32}}) {
+    PlanSpec r{std::string("indra/") + name + ".onnx", std::string("indra_") + name + ".plan", ModelGroup::kOcr,
+               {{{"x", {1, 1, h, 32}, {router_batch(name, false), 1, h, 256}, {router_batch(name, false), 1, h, kRouterNarrow}},
+                 {"widths", {1}, {router_batch(name, false)}, {router_batch(name, false)}}},
+                {{"x", {1, 1, h, 32}, {1, 1, h, 1024}, {router_batch(name, true), 1, h, kRouterWide}},
+                 {"widths", {1}, {1}, {router_batch(name, true)}}}},
+               1.0};
+    r.optional = true;
+    s.push_back(std::move(r));
+  }
   return s;
 }
 
@@ -472,7 +486,8 @@ const std::vector<ModelAsset> &model_assets() {
   static const std::vector<ModelAsset> assets = {{"keys_tiny.txt", ModelGroup::kOcr, "tiny"},
                                                  {"keys_small.txt", ModelGroup::kOcr, "small"},
                                                  {"keys_small.txt", ModelGroup::kOcr, "medium"},
-                                                 {"formula/tokenizer.json", ModelGroup::kFormula}};
+                                                 {"formula/tokenizer.json", ModelGroup::kFormula},
+                                                 {kRouterVocab, ModelGroup::kOcr, "", true}};
   return assets;
 }
 

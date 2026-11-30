@@ -123,6 +123,7 @@ struct ParseStats {
   double load_ms = 0;          // > 0 when this parse had to (re)load the models
 
   int lines = 0, det_boxes = 0, rec_boxes = 0, direct_rec_boxes = 0;
+  int script_lines = 0, script_reads = 0, script_replaced = 0;  // script router (script_router.h)
   int region_det_pages = 0;
   double region_det_canvas_px = 0;
 
@@ -130,6 +131,7 @@ struct ParseStats {
   double text_ms = 0, render_ms = 0;          // in the page workers
   double layout_wait_ms = 0;                   // GPU thread waiting on a lane
   double ocr_ms = 0, det_ms = 0, rec_ms = 0;   // GPU thread time in the OCR phases (launch + wait), OCR pages only
+  double script_ms = 0;                        // GPU thread time in the script router (part of rec_ms)
   double assemble_ms = 0;
 
   int formulas = 0, formula_batches = 0, formula_steps = 0;

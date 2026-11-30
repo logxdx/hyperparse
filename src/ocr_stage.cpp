@@ -193,9 +193,20 @@ void launch_rec(ModelSet &m, OcrJob &job, const PageText &pt, const Route &rt) {
 
 OcrPageResult finish_ocr(ModelSet &m, OcrJob &job) {
   const auto t_rec = Clock::now();
-  const std::vector<std::pair<std::string, float>> texts = m.rec().collect();
+  std::vector<std::pair<std::string, float>> texts = m.rec().collect();
   OcrPageResult out = std::move(job.out);
   out.rec_ms += ms_since(t_rec);
+  // Lines in scripts hp's recognizer does not read are read again by Indra's (script_router.h).
+  if (m.has_router() && !job.keep.empty()) {
+    const auto t_route = Clock::now();
+    const hp::core::GpuImage img{const_cast<uint8_t *>(job.page), static_cast<size_t>(job.g.w) * 3, job.g.h, job.g.w};
+    const ScriptRouteStats st = m.router().route(img, job.keep, texts, m.ocr_stream());
+    out.script_lines = st.lines;
+    out.script_reads = st.base_reads + st.group_reads;
+    out.script_replaced = st.replaced;
+    out.script_ms = ms_since(t_route);
+    out.rec_ms += out.script_ms;
+  }
 
   const std::vector<hp::core::Box> &keep = job.keep;
   static const bool debug = std::getenv("HP_DEBUG_REC") != nullptr;  // dump text-layer-guided reads

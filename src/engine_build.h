@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace hp {
@@ -79,6 +80,16 @@ inline std::string order_plan(const std::string &variant) { return "order_" + va
 // Table-cell detector (table_cells.h), FP16; optional (models repo snapshots from before it was added).
 inline constexpr const char *kCellsOnnx = "table_cells_fp16.onnx";
 inline constexpr const char *kCellsPlan = "table_cells_fp16.plan";
+// Script router (script_router.h) plan profiles: profile 0 takes lines up to kRouterNarrow px wide, profile 1
+// up to kRouterWide (the crop width cap); router_batch() lines at most. A recognizer's activation arena follows
+// its largest shape, so the batches are small (CJK, 11,750 classes, smaller still): ~240 MiB for all five.
+inline constexpr int64_t kRouterNarrow = 1024, kRouterWide = 4096;
+inline constexpr int64_t router_batch(std::string_view model, bool wide) {
+  if (model == "script") return wide ? 8 : 64;
+  if (model == "rec_cjk") return wide ? 2 : 8;
+  return wide ? 4 : 16;
+}
+inline constexpr const char *kRouterVocab = "indra/vocab.json";
 
 // Every engine hp loads, in build order.
 const std::vector<PlanSpec> &plan_specs();
@@ -88,6 +99,7 @@ struct ModelAsset {
   std::string path;
   ModelGroup group;
   std::string ocr_tier = {};  // only for this PP-OCRv6 recognizer tier ("" = always)
+  bool optional = false;      // copied when the models dir has it, never required (an optional model's file)
 };
 const std::vector<ModelAsset> &model_assets();
 
