@@ -1027,12 +1027,13 @@ class PagePipeline::Impl {
         // when it is not loaded / not chosen.
         const bool cells = m_.has_cells() && d.table_model != TableModel::kLayoutNet;
         std::vector<std::array<float, 4>> ln_regions;  // regions LayoutNet decides (cells mode)
-        std::vector<CellTable> ln_spare;               // their cell tables, for when LayoutNet finds none there
+        std::vector<CellCrop> ln_crop;                 // their crops, and cell tables if already built:
+        std::vector<CellTable> ln_spare;               // for when LayoutNet finds no table there
         bool run_ln = !cells;
+        CellOptions co;
+        if (d.table_model == TableModel::kCells) co.fallback_filler = co.fallback_leftover = 2.f, co.min_v_rules = 0;
+        std::vector<CellText> texts;
         if (cells) {
-          CellOptions co;
-          if (d.table_model == TableModel::kCells) co.fallback_filler = co.fallback_leftover = 2.f, co.min_v_rules = 0;
-          std::vector<CellText> texts;
           texts.reserve(in.units.size());
           // Words, not units: a text-layer unit can run across neighbouring cells ("12.3 45.6" as one
           // span), and placing it by its centre would put both values in one cell.
@@ -1048,16 +1049,21 @@ class PagePipeline::Impl {
           }
           for (const LayoutBox &b : r.layout) {
             if (kDfineLabels[b.cls] != "Table") continue;
-            CellTable ct = cell_table(m_.cells(), in.grey.data(), in.px_w, in.px_h, {b.x0, b.y0, b.x1, b.y1}, texts, k,
-                                      co, m_.table_stream());
+            // Crop, deskew and count the rules first (CPU, cheap): a table without interior vertical
+            // rules goes to LayoutNet without running the detector at all.
+            CellCrop cc = prepare_crop(in.grey.data(), in.px_w, in.px_h, {b.x0, b.y0, b.x1, b.y1}, co);
+            CellTable ct;
+            const bool gated = cc.v_rules >= co.min_v_rules;
+            if (gated) ct = cell_table(m_.cells(), cc, texts, k, co, m_.table_stream());
             if (std::getenv("HP_CELLS_DEBUG"))
-              std::fprintf(stderr, "table_cells: page %d region %.0f,%.0f,%.0f,%.0f cells %d filler %.2f leftover %.2f rules v%d h%d\n",
-                           r.page + 1, b.x0, b.y0, b.x1, b.y1, ct.detected, ct.filler, ct.leftover, ct.v_rules, ct.h_rules);
-            if (ct.ok && ct.filler <= co.fallback_filler && ct.leftover <= co.fallback_leftover && ct.v_rules >= co.min_v_rules) {
+              std::fprintf(stderr, "table_cells: page %d region %.0f,%.0f,%.0f,%.0f rules v%d h%d cells %d filler %.2f leftover %.2f\n",
+                           r.page + 1, b.x0, b.y0, b.x1, b.y1, cc.v_rules, cc.h_rules, ct.detected, ct.filler, ct.leftover);
+            if (gated && ct.ok && ct.filler <= co.fallback_filler && ct.leftover <= co.fallback_leftover) {
               model_tables.push_back({ct.box[0], ct.box[1], ct.box[2], ct.box[3], std::move(ct.grid), k});
               ++st.cell_tables;
             } else if (co.fallback_filler <= 1.f || co.fallback_leftover <= 1.f || co.min_v_rules > 0) {
               ln_regions.push_back({b.x0, b.y0, b.x1, b.y1});
+              ln_crop.push_back(gated ? CellCrop{} : std::move(cc));
               ln_spare.push_back(std::move(ct));
               run_ln = true;
             }
@@ -1082,13 +1088,17 @@ class PagePipeline::Impl {
             }
             model_tables.push_back({x0, y0, x1, y1, std::move(t.grid), k});
           }
-        // A region LayoutNet returned no table for keeps its cell table (better than the span-geometry grid).
-        for (size_t g = 0; g < ln_regions.size(); ++g)
-          if (!ln_hit[g] && ln_spare[g].ok) {
+        // A region LayoutNet returned no table for gets the cell table (better than the span-geometry
+        // grid), built now if the ruling gate skipped the detector.
+        for (size_t g = 0; g < ln_regions.size(); ++g) {
+          if (ln_hit[g]) continue;
+          if (!ln_spare[g].ok && !ln_crop[g].px.empty()) ln_spare[g] = cell_table(m_.cells(), ln_crop[g], texts, k, co, m_.table_stream());
+          if (ln_spare[g].ok) {
             CellTable &ct = ln_spare[g];
             model_tables.push_back({ct.box[0], ct.box[1], ct.box[2], ct.box[3], std::move(ct.grid), k});
             ++st.cell_tables;
           }
+        }
         st.table_ms += ms_since(tt);
         ++st.table_pages;
         st.model_tables += static_cast<int>(model_tables.size());

@@ -17,6 +17,7 @@
 // The model file is not distributed with hp: it is loaded from the local models directory
 // (local_models_dir(), table_cells_fp16.onnx) when present; without it every table is LayoutNet's.
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -27,6 +28,7 @@
 
 #include "core/common/cuda/cuda_ptr.h"
 #include "core/engine/trt/trt_engine.h"
+#include "cuda_raii.h"
 #include "tablenet/decode.h"
 
 namespace hp {
@@ -67,29 +69,44 @@ struct CellTable {
   bool ok = false;
 };
 
+// One Table region cut from the grey page (with CellOptions::pad), deskewed: CPU only, cheap, so the
+// ruling gate can run before the detector does.
+struct CellCrop {
+  std::vector<uint8_t> px;  // deskewed crop, w x h (empty: region too small)
+  int w = 0, h = 0;
+  float ox = 0, oy = 0;          // crop origin on the page (pixels)
+  std::array<float, 6> m{};      // crop coordinates -> deskewed frame (2 x 3)
+  int v_rules = 0, h_rules = 0;  // interior ruling lines (count_rules)
+};
+CellCrop prepare_crop(const uint8_t *grey, int w, int h, const std::array<float, 4> &region, const CellOptions &opt);
+
 class TableCells {
  public:
-  bool load(const std::string &plan_path);
-  // Detected cells of one page region (pixels), in the deskewed crop's frame; `m` maps crop
-  // coordinates to that frame (2 x 3), `ox, oy` is the crop's origin on the page. Thread-safe.
-  // rules (optional, 2 ints): interior vertical and horizontal ruling lines of the deskewed crop.
-  std::vector<CellBox> detect(const uint8_t *grey, int w, int h, const std::array<float, 4> &region,
-                              const CellOptions &opt, cudaStream_t stream, float &ox, float &oy, std::array<float, 6> &m,
-                              int *rules = nullptr);
+  // `slots` execution contexts (one per assembly thread), each with its own buffers and stream, so
+  // tables on different pages do not queue on one context.
+  bool load(const std::string &plan_path, int slots = 3);
+  // Detected cells of a prepared crop, in its deskewed frame. Thread-safe. `stream` is unused (each
+  // slot has its own).
+  std::vector<CellBox> detect(const CellCrop &crop, const CellOptions &opt, cudaStream_t stream);
 
  private:
-  std::unique_ptr<hp::core::engine::TrtEngine> engine_;
-  hp::core::CudaPtr<float> d_in_, d_out_;
-  hp::core::CudaPtr<uint8_t> d_grey_;        // letterboxed grey canvas, expanded to d_in_ on the GPU
-  hp::core::CudaHostPtr<uint8_t> h_grey_;    // pinned canvas
-  hp::core::CudaHostPtr<float> h_out_;
-  std::mutex mu_;
+  struct Slot {
+    std::unique_ptr<hp::core::engine::TrtEngine> engine;
+    hp::core::CudaPtr<float> d_in, d_out;
+    hp::core::CudaPtr<uint8_t> d_grey;        // letterboxed grey canvas, expanded to d_in on the GPU
+    hp::core::CudaHostPtr<uint8_t> h_grey;    // pinned canvas
+    hp::core::CudaHostPtr<float> h_out;
+    CudaStream stream;
+    std::mutex mu;
+  };
+  std::vector<std::unique_ptr<Slot>> slots_;
+  std::atomic<size_t> next_{0};
 };
 
-// The table of one Table region: detection, grid and cell text. px_per_pt converts page pixels to
-// points for the cells' boxes.
-CellTable cell_table(TableCells &net, const uint8_t *grey, int w, int h, const std::array<float, 4> &region,
-                     const std::vector<CellText> &texts, float px_per_pt, const CellOptions &opt, cudaStream_t stream);
+// The table of one prepared Table region: detection, grid and cell text. px_per_pt converts page
+// pixels to points for the cells' boxes.
+CellTable cell_table(TableCells &net, const CellCrop &crop, const std::vector<CellText> &texts, float px_per_pt,
+                     const CellOptions &opt, cudaStream_t stream);
 
 // --- exposed for tests ---
 // Skew angle (degrees, cv2 getRotationMatrix2D convention: the rotation that levels the crop) by

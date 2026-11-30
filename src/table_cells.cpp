@@ -23,14 +23,14 @@ constexpr int kRows = 6;
 
 // HP_CELLS_PROFILE=1: per-stage wall time, summed over the run, printed at exit (development aid).
 struct Prof {
-  std::atomic<long long> ns[6] = {};
+  std::atomic<long long> ns[7] = {};
   std::atomic<int> n{0};
   bool on = std::getenv("HP_CELLS_PROFILE") != nullptr;
   ~Prof() {
     if (!on || !n) return;
-    const char *nm[6] = {"crop", "skew", "deskew", "resize+fill", "engine", "decode+nms"};
+    const char *nm[7] = {"crop", "skew", "deskew+rules", "resize", "engine", "decode+nms", "lock wait"};
     std::fprintf(stderr, "table_cells: %d tables, ms per table:", n.load());
-    for (int i = 0; i < 6; ++i) std::fprintf(stderr, " %s %.2f", nm[i], ns[i] / 1e6 / n);
+    for (int i = 0; i < 7; ++i) std::fprintf(stderr, " %s %.2f", nm[i], ns[i] / 1e6 / n);
     std::fprintf(stderr, "\n");
   }
 } g_prof;
@@ -149,12 +149,20 @@ float median(std::vector<float> v) {
 
 }  // namespace
 
-float skew_angle(const std::vector<uint8_t> &grey, int w, int h, float max_deg) {
-  // Downscale to <= 800 px, binarize (adaptive mean, 15 x 15, C = 10: ink where pixel < mean - 10),
-  // then for each angle project the ink pixels' rotated row and keep the angle whose row histogram
-  // has the largest variance (text lines and rules line up with rows).
+namespace {
+
+// A crop downscaled to <= 800 px and binarized (adaptive mean, 15 x 15, C = 10: ink where
+// pixel < mean - 10); shared by the deskew estimate and the ruling count.
+struct Bin {
+  int w = 0, h = 0;
+  std::vector<uint8_t> ink;
+};
+
+Bin binarize(const std::vector<uint8_t> &grey, int w, int h) {
+  Bin b;
   const float sc = std::min(1.f, 800.f / std::max(w, h));
   const int dw = std::max(8, static_cast<int>(w * sc)), dh = std::max(8, static_cast<int>(h * sc));
+  b.w = dw, b.h = dh;
   std::vector<uint8_t> g(static_cast<size_t>(dw) * dh);
   resize_grey(grey.data(), w, h, dw, dh, g.data(), dw);
   std::vector<int32_t> integ(static_cast<size_t>(dw + 1) * (dh + 1), 0);  // <= 801^2 * 255 fits
@@ -165,19 +173,28 @@ float skew_angle(const std::vector<uint8_t> &grey, int w, int h, float max_deg) 
       integ[static_cast<size_t>(y + 1) * (dw + 1) + x + 1] = integ[static_cast<size_t>(y) * (dw + 1) + x + 1] + row;
     }
   }
-  std::vector<std::pair<float, float>> ink;
+  b.ink.assign(static_cast<size_t>(dw) * dh, 0);
   for (int y = 0; y < dh; ++y) {
     const int y0 = std::max(0, y - 7), y1 = std::min(dh, y + 8);
-    const int32_t *a = &integ[static_cast<size_t>(y0) * (dw + 1)], *b = &integ[static_cast<size_t>(y1) * (dw + 1)];
+    const int32_t *a = &integ[static_cast<size_t>(y0) * (dw + 1)], *c = &integ[static_cast<size_t>(y1) * (dw + 1)];
     for (int x = 0; x < dw; ++x) {
-      const int x0 = std::max(0, x - 7), x1 = std::min(dw, x + 8);
-      const int32_t s = b[x1] - a[x1] - b[x0] + a[x0];
+      const int x0 = std::max(0, x - 7), x1 = std::min(dw, x + 8), area = (x1 - x0) * (y1 - y0);
+      const int32_t s = c[x1] - a[x1] - c[x0] + a[x0];
       // pixel < mean - 10, in integers: pixel * area < s - 10 * area
-      const int area = (x1 - x0) * (y1 - y0);
-      if (static_cast<int32_t>(g[static_cast<size_t>(y) * dw + x]) * area < s - 10 * area)
-        ink.emplace_back(static_cast<float>(x), static_cast<float>(y));
+      b.ink[static_cast<size_t>(y) * dw + x] = static_cast<int32_t>(g[static_cast<size_t>(y) * dw + x]) * area < s - 10 * area;
     }
   }
+  return b;
+}
+
+// For each angle, project the ink pixels' rotated row; the angle whose row histogram has the largest
+// variance (text lines and rules line up with rows) levels the crop.
+float skew_from(const Bin &b, float max_deg) {
+  const int dw = b.w, dh = b.h;
+  std::vector<std::pair<float, float>> ink;
+  for (int y = 0; y < dh; ++y)
+    for (int x = 0; x < dw; ++x)
+      if (b.ink[static_cast<size_t>(y) * dw + x]) ink.emplace_back(static_cast<float>(x), static_cast<float>(y));
   if (ink.size() < 50) return 0.f;
   if (ink.size() > 20000) {  // even subsample: the histogram shape is what matters
     std::vector<std::pair<float, float>> sub;
@@ -213,34 +230,13 @@ float skew_angle(const std::vector<uint8_t> &grey, int w, int h, float max_deg) 
   return best_a;
 }
 
-void count_rules(const std::vector<uint8_t> &grey, int w, int h, int &nv, int &nh) {
-  // Downscale to <= 800 px, binarize (adaptive mean as skew_angle), then the longest ink run of each
-  // column (row), bridging gaps of up to 2 px; a column whose run covers 40% of the height is part of
-  // a vertical rule, and neighbouring rule columns are one rule.
-  nv = nh = 0;
-  const float sc = std::min(1.f, 800.f / std::max(w, h));
-  const int dw = std::max(8, static_cast<int>(w * sc)), dh = std::max(8, static_cast<int>(h * sc));
-  std::vector<uint8_t> g(static_cast<size_t>(dw) * dh);
-  resize_grey(grey.data(), w, h, dw, dh, g.data(), dw);
-  std::vector<int32_t> integ(static_cast<size_t>(dw + 1) * (dh + 1), 0);
-  for (int y = 0; y < dh; ++y) {
-    int32_t row = 0;
-    for (int x = 0; x < dw; ++x) {
-      row += g[static_cast<size_t>(y) * dw + x];
-      integ[static_cast<size_t>(y + 1) * (dw + 1) + x + 1] = integ[static_cast<size_t>(y) * (dw + 1) + x + 1] + row;
-    }
-  }
-  std::vector<uint8_t> ink(static_cast<size_t>(dw) * dh, 0);
-  for (int y = 0; y < dh; ++y) {
-    const int y0 = std::max(0, y - 7), y1 = std::min(dh, y + 8);
-    const int32_t *a = &integ[static_cast<size_t>(y0) * (dw + 1)], *b = &integ[static_cast<size_t>(y1) * (dw + 1)];
-    for (int x = 0; x < dw; ++x) {
-      const int x0 = std::max(0, x - 7), x1 = std::min(dw, x + 8), area = (x1 - x0) * (y1 - y0);
-      const int32_t s = b[x1] - a[x1] - b[x0] + a[x0];
-      ink[static_cast<size_t>(y) * dw + x] = static_cast<int32_t>(g[static_cast<size_t>(y) * dw + x]) * area < s - 10 * area;
-    }
-  }
-  auto longest = [&](int n, int len, auto at) {  // rules across lines of `len` pixels
+// The longest ink run of each column (row), bridging 1-px gaps; a column whose run covers half the
+// height is part of a vertical rule. A rule is a thin group of such columns (a column of dense text
+// is wide); only interior rules count: a frame's outer edges (within 5% of the sides) say nothing
+// about how the inside is divided.
+void rules_from(const Bin &b, int &nv, int &nh) {
+  const int dw = b.w, dh = b.h;
+  auto longest = [&](int n, int len, auto at) {
     std::vector<char> rule(static_cast<size_t>(n), 0);
     for (int i = 0; i < n; ++i) {
       int best = 0, run = 0, gap = 0;
@@ -251,8 +247,6 @@ void count_rules(const std::vector<uint8_t> &grey, int w, int h, int &nv, int &n
       }
       rule[static_cast<size_t>(i)] = best >= 0.5f * len;
     }
-    // A rule is a thin group of such lines (a column of dense text is wide); only interior rules
-    // count: a frame's outer edges (within 5% of the sides) say nothing about how the inside is divided.
     const int max_w = std::max(4, static_cast<int>(0.006f * n));
     int count = 0;
     for (int i = 0; i < n;) {
@@ -268,43 +262,61 @@ void count_rules(const std::vector<uint8_t> &grey, int w, int h, int &nv, int &n
     }
     return count;
   };
-  nv = longest(dw, dh, [&](int x, int y) { return ink[static_cast<size_t>(y) * dw + x] != 0; });
-  nh = longest(dh, dw, [&](int y, int x) { return ink[static_cast<size_t>(y) * dw + x] != 0; });
+  nv = longest(dw, dh, [&](int x, int y) { return b.ink[static_cast<size_t>(y) * dw + x] != 0; });
+  nh = longest(dh, dw, [&](int y, int x) { return b.ink[static_cast<size_t>(y) * dw + x] != 0; });
 }
 
-bool TableCells::load(const std::string &plan_path) {
-  engine_ = std::make_unique<hp::core::engine::TrtEngine>(plan_path);
-  if (!engine_->load()) return false;
-  d_in_.reset(static_cast<size_t>(kSide) * kSide * 3);
-  d_grey_.reset(static_cast<size_t>(kSide) * kSide);
-  h_grey_.reset(static_cast<size_t>(kSide) * kSide);
-  d_out_.reset(static_cast<size_t>(kRows) * kAnchors);
-  h_out_.reset(static_cast<size_t>(kRows) * kAnchors);
-  const auto &in = engine_->input_names();
-  const auto &out = engine_->output_names();
-  if (in.size() != 1 || out.size() != 1) return false;
-  if (!engine_->set_input_shape(in[0], dims4(1, kSide, kSide, 3))) return false;
-  engine_->set_tensor_address(in[0], d_in_.get());
-  engine_->set_tensor_address(out[0], d_out_.get());
+}  // namespace
+
+float skew_angle(const std::vector<uint8_t> &grey, int w, int h, float max_deg) {
+  return skew_from(binarize(grey, w, h), max_deg);
+}
+
+void count_rules(const std::vector<uint8_t> &grey, int w, int h, int &nv, int &nh) {
+  rules_from(binarize(grey, w, h), nv, nh);
+}
+
+bool TableCells::load(const std::string &plan_path, int slots) {
+  slots_.clear();
+  for (int i = 0; i < std::max(1, slots); ++i) {
+    auto s = std::make_unique<Slot>();
+    s->engine = std::make_unique<hp::core::engine::TrtEngine>(plan_path);
+    if (!s->engine->load()) return false;
+    s->d_in.reset(static_cast<size_t>(kSide) * kSide * 3);
+    s->d_grey.reset(static_cast<size_t>(kSide) * kSide);
+    s->h_grey.reset(static_cast<size_t>(kSide) * kSide);
+    s->d_out.reset(static_cast<size_t>(kRows) * kAnchors);
+    s->h_out.reset(static_cast<size_t>(kRows) * kAnchors);
+    const auto &in = s->engine->input_names();
+    const auto &out = s->engine->output_names();
+    if (in.size() != 1 || out.size() != 1) return false;
+    if (!s->engine->set_input_shape(in[0], dims4(1, kSide, kSide, 3))) return false;
+    s->engine->set_tensor_address(in[0], s->d_in.get());
+    s->engine->set_tensor_address(out[0], s->d_out.get());
+    slots_.push_back(std::move(s));
+  }
   return true;
 }
 
-std::vector<CellBox> TableCells::detect(const uint8_t *grey, int w, int h, const std::array<float, 4> &region,
-                                        const CellOptions &opt, cudaStream_t stream, float &ox, float &oy,
-                                        std::array<float, 6> &m, int *rules) {
+CellCrop prepare_crop(const uint8_t *grey, int w, int h, const std::array<float, 4> &region, const CellOptions &opt) {
+  CellCrop c;
   const float p = opt.pad * std::max(region[2] - region[0], region[3] - region[1]);
   const int x0 = std::max(0, static_cast<int>(region[0] - p)), y0 = std::max(0, static_cast<int>(region[1] - p));
   const int x1 = std::min(w, static_cast<int>(region[2] + p)), y1 = std::min(h, static_cast<int>(region[3] + p));
-  ox = static_cast<float>(x0), oy = static_cast<float>(y0);
-  m = {1, 0, 0, 0, 1, 0};
+  c.ox = static_cast<float>(x0), c.oy = static_cast<float>(y0);
+  c.m = {1, 0, 0, 0, 1, 0};
   const int cw = x1 - x0, ch = y1 - y0;
-  if (cw < 8 || ch < 8) return {};
+  if (cw < 8 || ch < 8) return c;
+  c.w = cw, c.h = ch;
+  std::array<float, 6> &m = c.m;
   Tick tk;
-  std::vector<uint8_t> crop(static_cast<size_t>(cw) * ch);
+  std::vector<uint8_t> &crop = c.px;
+  crop.resize(static_cast<size_t>(cw) * ch);
   for (int y = 0; y < ch; ++y) std::memcpy(&crop[static_cast<size_t>(y) * cw], grey + static_cast<size_t>(y + y0) * w + x0, cw);
   tk.lap(0);
   // Deskew: a skewed table's cell edges do not line up with rows and columns.
-  const float a = skew_angle(crop, cw, ch, opt.max_skew_deg);
+  Bin bin = binarize(crop, cw, ch);
+  const float a = skew_from(bin, opt.max_skew_deg);
   tk.lap(1);
   if (std::fabs(a) >= opt.min_skew_deg) {
     m = rotation(cw / 2.f, ch / 2.f, a);
@@ -323,9 +335,18 @@ std::vector<CellBox> TableCells::detect(const uint8_t *grey, int w, int h, const
             (px(ax, ay) * (1 - fx) + px(ax + 1, ay) * fx) * (1 - fy) + (px(ax, ay + 1) * (1 - fx) + px(ax + 1, ay + 1) * fx) * fy));
       }
     crop.swap(rot);
+    bin = binarize(crop, cw, ch);  // rules are counted on the levelled crop
   }
-  if (rules) count_rules(crop, cw, ch, rules[0], rules[1]);
+  rules_from(bin, c.v_rules, c.h_rules);
   tk.lap(2);
+  return c;
+}
+
+std::vector<CellBox> TableCells::detect(const CellCrop &c, const CellOptions &opt, cudaStream_t stream) {
+  if (c.px.empty()) return {};
+  const int cw = c.w, ch = c.h;
+  const std::vector<uint8_t> &crop = c.px;
+  Tick tk;
   // Letterbox onto white, centred, grey replicated to RGB, / 255.
   const float r = std::min(static_cast<float>(kSide) / cw, static_cast<float>(kSide) / ch);
   const int nw = std::max(1, static_cast<int>(std::lround(cw * r))), nh = std::max(1, static_cast<int>(std::lround(ch * r)));
@@ -333,17 +354,30 @@ std::vector<CellBox> TableCells::detect(const uint8_t *grey, int w, int h, const
   std::vector<uint8_t> small(static_cast<size_t>(nw) * nh);  // outside the lock: other tables' resizes overlap the engine
   resize_grey(crop.data(), cw, ch, nw, nh, small.data(), nw);
   tk.lap(3);
-  std::lock_guard lock(mu_);
-  uint8_t *canvas = h_grey_.get();
+  // A free execution slot (own context, buffers and stream); wait on one only when all are busy.
+  (void)stream;
+  Slot *s = nullptr;
+  std::unique_lock<std::mutex> lock;
+  for (size_t i = 0; i < slots_.size() && !s; ++i) {
+    std::unique_lock<std::mutex> l(slots_[i]->mu, std::try_to_lock);
+    if (l.owns_lock()) s = slots_[i].get(), lock = std::move(l);
+  }
+  if (!s) {
+    s = slots_[next_.fetch_add(1) % slots_.size()].get();
+    lock = std::unique_lock<std::mutex>(s->mu);
+  }
+  tk.lap(6);
+  uint8_t *canvas = s->h_grey.get();
   std::memset(canvas, 255, static_cast<size_t>(kSide) * kSide);
   for (int y = 0; y < nh; ++y) std::memcpy(canvas + static_cast<size_t>(y + py) * kSide + px, &small[static_cast<size_t>(y) * nw], nw);
-  CUDA_CHECK(cudaMemcpyAsync(d_grey_.get(), canvas, static_cast<size_t>(kSide) * kSide, cudaMemcpyHostToDevice, stream));
-  launch_grey_to_rgb01(d_grey_.get(), d_in_.get(), kSide * kSide, stream);
-  if (!engine_->execute(stream)) throw std::runtime_error("TableCells: execute failed");
-  CUDA_CHECK(cudaMemcpyAsync(h_out_.get(), d_out_.get(), static_cast<size_t>(kRows) * kAnchors * sizeof(float), cudaMemcpyDeviceToHost, stream));
-  CUDA_CHECK(cudaStreamSynchronize(stream));
+  CUDA_CHECK(cudaMemcpyAsync(s->d_grey.get(), canvas, static_cast<size_t>(kSide) * kSide, cudaMemcpyHostToDevice, s->stream));
+  launch_grey_to_rgb01(s->d_grey.get(), s->d_in.get(), kSide * kSide, s->stream);
+  if (!s->engine->execute(s->stream)) throw std::runtime_error("TableCells: execute failed");
+  CUDA_CHECK(cudaMemcpyAsync(s->h_out.get(), s->d_out.get(), static_cast<size_t>(kRows) * kAnchors * sizeof(float),
+                             cudaMemcpyDeviceToHost, s->stream));
+  CUDA_CHECK(cudaStreamSynchronize(s->stream));
   tk.lap(4);
-  const float *o = h_out_.get();
+  const float *o = s->h_out.get();
   std::vector<CellBox> cand;
   for (int i = 0; i < kAnchors; ++i) {
     const float s0 = o[4 * kAnchors + i], s1 = o[5 * kAnchors + i];
@@ -351,6 +385,7 @@ std::vector<CellBox> TableCells::detect(const uint8_t *grey, int w, int h, const
     const float cx = o[i], cy = o[kAnchors + i], bw = o[2 * kAnchors + i], bh = o[3 * kAnchors + i];
     cand.push_back({(cx - bw / 2 - px) / r, (cy - bh / 2 - py) / r, (cx + bw / 2 - px) / r, (cy + bh / 2 - py) / r, s0});
   }
+  lock.unlock();
   std::stable_sort(cand.begin(), cand.end(), [](const CellBox &a, const CellBox &b) { return a.score > b.score; });
   std::vector<CellBox> keep;
   std::vector<char> dead(cand.size(), 0);
@@ -457,14 +492,13 @@ std::vector<int> build_grid(const std::vector<CellBox> &boxes, tn::Grid &g, floa
   return src;
 }
 
-CellTable cell_table(TableCells &net, const uint8_t *grey, int w, int h, const std::array<float, 4> &region,
-                     const std::vector<CellText> &texts, float px_per_pt, const CellOptions &opt, cudaStream_t stream) {
+CellTable cell_table(TableCells &net, const CellCrop &crop, const std::vector<CellText> &texts, float px_per_pt,
+                     const CellOptions &opt, cudaStream_t stream) {
   CellTable t;
-  float ox = 0, oy = 0;
-  std::array<float, 6> m{};
-  int rules[2] = {0, 0};
-  const std::vector<CellBox> boxes = net.detect(grey, w, h, region, opt, stream, ox, oy, m, rules);
-  t.v_rules = rules[0], t.h_rules = rules[1];
+  const float ox = crop.ox, oy = crop.oy;
+  const std::array<float, 6> &m = crop.m;
+  const std::vector<CellBox> boxes = net.detect(crop, opt, stream);
+  t.v_rules = crop.v_rules, t.h_rules = crop.h_rules;
   GridGeom geo;
   const std::vector<int> src = build_grid(boxes, t.grid, t.filler, &geo);
   t.detected = static_cast<int>(t.grid.cells.size());
