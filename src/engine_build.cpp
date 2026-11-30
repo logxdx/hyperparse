@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <deque>
 #include <cstdio>
 #include <iterator>
@@ -452,6 +453,12 @@ std::vector<PlanSpec> make_specs() {
   PlanSpec ori{"doc_ori.onnx", "doc_ori.plan", ModelGroup::kOcr, {{fixed("x", {1, 3, 224, 224})}}, 1.0};
   ori.optional = true;
   s.push_back(std::move(ori));
+  // Table-cell detector (table_cells.h): YOLOv8 cells, NHWC 1x640x640x3, FP16 with FP32 I/O. Local
+  // only (not redistributable): built when local_models_dir() has table_cells_fp16.onnx.
+  PlanSpec cells{kCellsOnnx, kCellsPlan, ModelGroup::kTables, {{fixed("inputs_0", {1, 640, 640, 3})}}, 1.0};
+  cells.optional = true;
+  cells.local = true;
+  s.push_back(std::move(cells));
   return s;
 }
 
@@ -475,8 +482,18 @@ std::string trt_version() {
   return std::to_string(v / 10000) + "." + std::to_string(v / 100 % 100) + "." + std::to_string(v % 100);
 }
 
+std::string local_models_dir() {
+  if (const char *e = std::getenv("HYPERPARSE_LOCAL_MODELS"); e && *e) return e;
+  const char *home = std::getenv("HOME");
+  return std::string(home ? home : ".") + "/.local/share/hyperparse/local-models";
+}
+
+std::string onnx_path(const PlanSpec &s, const std::string &onnx_dir) {
+  return (s.local ? local_models_dir() : onnx_dir) + "/" + s.onnx;
+}
+
 void build_plan(const PlanSpec &spec, const std::string &onnx_dir, const std::string &plan_dir) {
-  const std::string onnx = onnx_dir + "/" + spec.onnx;
+  const std::string onnx = onnx_path(spec, onnx_dir);
   if (!fs::exists(onnx)) throw std::runtime_error("missing ONNX model: " + onnx);
   BuildLogger logger;
   std::unique_ptr<nvinfer1::IBuilder> builder(nvinfer1::createInferBuilder(logger));

@@ -43,6 +43,9 @@ constexpr const char *kUsage =
     "  --no-formula           skip formula recognition\n"
     "  --no-tables            table cells from geometry instead of the LayoutNet model\n"
     "  --tables-dpi N         text-only pages with tables render at N DPI for LayoutNet (150)\n"
+    "  --table-model M        auto (default): the table-cell detector for ruled tables when\n"
+    "                         installed (local models dir, table_cells_fp16.onnx), LayoutNet\n"
+    "                         for the others; cells: the cell detector only; layoutnet\n"
     "  --no-ordernet          reading order by XY-cut instead of the OrderNet model\n"
     "  --extract LIST         save layout regions as PNG: images (pictures, charts, chemical\n"
     "                         structures, stamps), tables, formulas, all, or class names\n"
@@ -117,6 +120,13 @@ Args parse_args(int argc, char **argv) {
       (k == "--tables-precision" ? a.engine.models.tables_precision : a.engine.models.order_precision) = v;
     }
     else if (k == "--tables-dpi") a.parse.tables_dpi = to_int(k, next());
+    else if (k == "--table-model") {
+      const std::string v = next();
+      if (v == "auto") a.parse.table_model = hp::TableModel::kAuto;
+      else if (v == "cells") a.parse.table_model = hp::TableModel::kCells;
+      else if (v == "layoutnet") a.parse.table_model = hp::TableModel::kLayoutNet;
+      else throw std::runtime_error("--table-model auto|cells|layoutnet");
+    }
     else if (k == "--extract") a.parse.extract = hp::parse_extract(next());
     else if (k == "--extract-dir") a.extract_dir = next();
     else if (k == "--no-warmup") a.warmup = false;
@@ -160,7 +170,7 @@ void print_stats(const hp::ParseStats &s, int assembly_threads) {
                "assembly %.2f ms/page\n"
                "  region-only det on %d partial pages (mean canvas %.2f MP); %d text-layer boxes recognised without det\n"
                "  formulas: %d recognised in %d batches, %.1f ms each on the formula thread (%d decode step launches)\n"
-               "  tables: LayoutNet on %d pages with Table regions, %d tables, %.1f ms per page on the assembly threads\n"
+               "  tables: %d pages with Table regions, %d tables (%d from the cell detector), %.1f ms per page on the assembly threads\n"
                "  reading order: OrderNet on %d pages, %.1f ms per page on the assembly threads (with Markdown)\n"
                "  bound: GPU thread waited %.0f ms for renders (%.0f%% of wall); formula thread busy %.0f ms (%.0f%%); "
                "%d assembly threads busy %.0f ms (%.0f%% of their time); drain after the GPU thread %.0f ms\n",
@@ -170,7 +180,7 @@ void print_stats(const hp::ParseStats &s, int assembly_threads) {
                per_ocr(s.ocr_ms), per_ocr(s.det_ms), per_ocr(s.rec_ms), s.layout_wait_ms / n, s.assemble_ms / n,
                s.region_det_pages, s.region_det_pages ? s.region_det_canvas_px / s.region_det_pages / 1e6 : 0.0,
                s.direct_rec_boxes, s.formulas, s.formula_batches, s.formulas ? s.formula_ms / s.formulas : 0.0,
-               s.formula_steps, s.table_pages, s.model_tables, s.table_pages ? s.table_ms / s.table_pages : 0.0,
+               s.formula_steps, s.table_pages, s.model_tables, s.cell_tables, s.table_pages ? s.table_ms / s.table_pages : 0.0,
                s.order_pages, s.order_pages ? s.order_ms / s.order_pages : 0.0, s.render_wait_ms,
                100 * s.render_wait_ms / std::max(parse_ms, 1e-3), s.formula_busy_ms,
                100 * s.formula_busy_ms / std::max(parse_ms, 1e-3), assembly_threads, s.assembly_busy_ms,

@@ -113,8 +113,8 @@ bool read_parse_request(const drogon::HttpRequestPtr &req, const ServerContext &
                         const Callback &cb) {
   // Unknown parameters are rejected, not ignored: a typo such as ?ocr_mode=all
   // would otherwise silently run with defaults.
-  static const std::set<std::string> kParseParams = {"ocr", "dpi", "formulas", "tables", "order", "markdown", "format", "extract"};
-  static const std::set<std::string> kStreamParams = {"ocr", "dpi", "formulas", "tables", "order", "markdown", "extract"};
+  static const std::set<std::string> kParseParams = {"ocr", "dpi", "formulas", "tables", "table_model", "order", "markdown", "format", "extract"};
+  static const std::set<std::string> kStreamParams = {"ocr", "dpi", "formulas", "tables", "table_model", "order", "markdown", "extract"};
   const auto &allowed = stream ? kStreamParams : kParseParams;
   const auto params = query_params(req);
   for (const auto &[k, v] : params)
@@ -143,6 +143,13 @@ bool read_parse_request(const drogon::HttpRequestPtr &req, const ServerContext &
     return reply_400(cb, "INVALID_PARAMETER", "formulas must be 0/1/true/false"), false;
   if (const auto &v = param("tables"); !v.empty() && !parse_bool(v, out.opt.tables))
     return reply_400(cb, "INVALID_PARAMETER", "tables must be 0/1/true/false"), false;
+  out.opt.table_model = ctx.cfg.table_model;
+  if (const auto &v = param("table_model"); !v.empty()) {
+    if (v == "auto") out.opt.table_model = hp::TableModel::kAuto;
+    else if (v == "cells") out.opt.table_model = hp::TableModel::kCells;
+    else if (v == "layoutnet") out.opt.table_model = hp::TableModel::kLayoutNet;
+    else return reply_400(cb, "INVALID_PARAMETER", "table_model must be auto/cells/layoutnet"), false;
+  }
   if (const auto &v = param("order"); !v.empty() && !parse_bool(v, out.opt.ordernet))
     return reply_400(cb, "INVALID_PARAMETER", "order must be 0/1/true/false"), false;
   if (const auto &v = param("markdown"); !v.empty() && !parse_bool(v, out.with_markdown))

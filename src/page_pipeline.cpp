@@ -186,6 +186,7 @@ struct Doc {
   const PageSink *sink = nullptr;
   PageJobOptions job_opt;
   bool formulas = false, ordernet = false;
+  TableModel table_model = TableModel::kAuto;  // ParseOptions::table_model
   ExtractMask extract = 0;          // ParseOptions::extract
   std::string extract_prefix;       // ParseOptions::extract_link_prefix
   RenderPool::DocRef ref;
@@ -264,6 +265,7 @@ class PagePipeline::Impl {
     doc.job_opt.force = opt.ocr == OcrMode::kAll ? 1 : opt.ocr == OcrMode::kNone ? 2 : 0;
     doc.job_opt.tables = opt.tables && m_.has_tables();
     doc.job_opt.tables_dpi = opt.tables_dpi;
+    doc.table_model = opt.table_model;
     doc.formulas = opt.formulas && m_.has_formula();
     doc.ordernet = opt.ordernet && m_.has_ordernet();
     doc.extract = opt.extract;
@@ -304,6 +306,7 @@ class PagePipeline::Impl {
     s.assemble_ms = a.assemble_ms;
     s.table_pages = a.table_pages;
     s.model_tables = a.model_tables;
+    s.cell_tables = a.cell_tables;
     s.table_ms = a.table_ms;
     s.order_pages = a.order_pages;
     s.order_ms = a.order_ms;
@@ -1019,10 +1022,73 @@ class PagePipeline::Impl {
         const auto tt = Clock::now();
         const float k = r.dpi / 72.f;
         const tn::PageInput in = table_input(w);
-        for (tn::Table &t : tn::run_page(m_.tablenet(), in, m_.table_stream()))
-          model_tables.push_back({static_cast<float>(t.bbox[0]) * k, static_cast<float>(t.bbox[1]) * k,
-                                  static_cast<float>(t.bbox[2]) * k, static_cast<float>(t.bbox[3]) * k,
-                                  std::move(t.grid), k});
+        // Cell detector per Table region (table_cells.h); LayoutNet for the regions it leaves (no
+        // interior vertical rules, grid mostly filler, text outside its cells) or for every region
+        // when it is not loaded / not chosen.
+        const bool cells = m_.has_cells() && d.table_model != TableModel::kLayoutNet;
+        std::vector<std::array<float, 4>> ln_regions;  // regions LayoutNet decides (cells mode)
+        std::vector<CellTable> ln_spare;               // their cell tables, for when LayoutNet finds none there
+        bool run_ln = !cells;
+        if (cells) {
+          CellOptions co;
+          if (d.table_model == TableModel::kCells) co.fallback_filler = co.fallback_leftover = 2.f, co.min_v_rules = 0;
+          std::vector<CellText> texts;
+          texts.reserve(in.units.size());
+          // Words, not units: a text-layer unit can run across neighbouring cells ("12.3 45.6" as one
+          // span), and placing it by its centre would put both values in one cell.
+          for (const tn::Unit &u : in.units) {
+            if (u.q == 0 && u.words.size() > 1) {
+              for (const tn::Word &wd : u.words)
+                texts.push_back({static_cast<float>(wd.x0) * k, static_cast<float>(u.pbox[1]) * k,
+                                 static_cast<float>(wd.x1) * k, static_cast<float>(u.pbox[3]) * k, wd.text});
+            } else {
+              texts.push_back({static_cast<float>(u.pbox[0]) * k, static_cast<float>(u.pbox[1]) * k,
+                               static_cast<float>(u.pbox[2]) * k, static_cast<float>(u.pbox[3]) * k, u.text});
+            }
+          }
+          for (const LayoutBox &b : r.layout) {
+            if (kDfineLabels[b.cls] != "Table") continue;
+            CellTable ct = cell_table(m_.cells(), in.grey.data(), in.px_w, in.px_h, {b.x0, b.y0, b.x1, b.y1}, texts, k,
+                                      co, m_.table_stream());
+            if (std::getenv("HP_CELLS_DEBUG"))
+              std::fprintf(stderr, "table_cells: page %d region %.0f,%.0f,%.0f,%.0f cells %d filler %.2f leftover %.2f rules v%d h%d\n",
+                           r.page + 1, b.x0, b.y0, b.x1, b.y1, ct.detected, ct.filler, ct.leftover, ct.v_rules, ct.h_rules);
+            if (ct.ok && ct.filler <= co.fallback_filler && ct.leftover <= co.fallback_leftover && ct.v_rules >= co.min_v_rules) {
+              model_tables.push_back({ct.box[0], ct.box[1], ct.box[2], ct.box[3], std::move(ct.grid), k});
+              ++st.cell_tables;
+            } else if (co.fallback_filler <= 1.f || co.fallback_leftover <= 1.f || co.min_v_rules > 0) {
+              ln_regions.push_back({b.x0, b.y0, b.x1, b.y1});
+              ln_spare.push_back(std::move(ct));
+              run_ln = true;
+            }
+          }
+        }
+        std::vector<char> ln_hit(ln_regions.size(), 0);
+        if (run_ln && m_.has_tables())
+          for (tn::Table &t : tn::run_page(m_.tablenet(), in, m_.table_stream())) {
+            const float x0 = static_cast<float>(t.bbox[0]) * k, y0 = static_cast<float>(t.bbox[1]) * k;
+            const float x1 = static_cast<float>(t.bbox[2]) * k, y1 = static_cast<float>(t.bbox[3]) * k;
+            if (cells) {  // only a table on a region the cell detector left (assemble_page's rule:
+                          // overlap >= half the smaller box; one LayoutNet table may cover two regions)
+              bool on_region = false;
+              for (size_t g = 0; g < ln_regions.size(); ++g) {
+                const auto &q = ln_regions[g];
+                const float ix = std::min(x1, q[2]) - std::max(x0, q[0]), iy = std::min(y1, q[3]) - std::max(y0, q[1]);
+                if (ix <= 0 || iy <= 0) continue;
+                const float small = std::min((x1 - x0) * (y1 - y0), (q[2] - q[0]) * (q[3] - q[1]));
+                if (ix * iy >= 0.5f * std::max(small, 1.f)) ln_hit[g] = 1, on_region = true;
+              }
+              if (!on_region) continue;
+            }
+            model_tables.push_back({x0, y0, x1, y1, std::move(t.grid), k});
+          }
+        // A region LayoutNet returned no table for keeps its cell table (better than the span-geometry grid).
+        for (size_t g = 0; g < ln_regions.size(); ++g)
+          if (!ln_hit[g] && ln_spare[g].ok) {
+            CellTable &ct = ln_spare[g];
+            model_tables.push_back({ct.box[0], ct.box[1], ct.box[2], ct.box[3], std::move(ct.grid), k});
+            ++st.cell_tables;
+          }
         st.table_ms += ms_since(tt);
         ++st.table_pages;
         st.model_tables += static_cast<int>(model_tables.size());
@@ -1076,6 +1142,7 @@ class PagePipeline::Impl {
     a.table_ms += st.table_ms;
     a.table_pages += st.table_pages;
     a.model_tables += st.model_tables;
+    a.cell_tables += st.cell_tables;
     a.assemble_ms += st.assemble_ms;
     a.order_pages += st.order_pages;
     a.order_ms += st.order_ms;

@@ -19,6 +19,7 @@
 #include "formula.h"
 #include "model_store.h"
 #include "orient.h"
+#include "table_cells.h"
 #include "text_det.h"
 #include "text_recognizer.h"
 #include "ordernet/net.h"
@@ -44,6 +45,7 @@ struct ModelConfig {
   bool tables = true;            // load LayoutNet (table structure in Table layout regions)
   bool ordernet = true;          // load OrderNet (reading order and block structure)
   bool orient = true;            // load the page-orientation model when the models dir has it (orient.h)
+  bool table_cells = true;       // load the table-cell detector when the local models dir has it (table_cells.h)
   std::string tables_precision = "fp16";  // LayoutNet plan: fp16 | int8
   std::string order_precision = "fp16";   // OrderNet plan: fp16 | int8
   RecMode rec = RecMode::kColumnBudget;
@@ -120,6 +122,8 @@ class ModelSet {
   [[nodiscard]] cudaStream_t order_stream() const { return order_stream_; }
   [[nodiscard]] bool has_ordernet() const { return ordernet_ != nullptr; }
   [[nodiscard]] on::OrderNet &ordernet() { return *ordernet_; }
+  [[nodiscard]] bool has_cells() const { return cells_ != nullptr; }
+  [[nodiscard]] TableCells &cells() { return *cells_; }
   [[nodiscard]] bool has_orient() const { return orient_ != nullptr; }
   [[nodiscard]] DocOrient &orient() { return *orient_; }
   [[nodiscard]] TextDet &det() { return *det_; }
@@ -145,6 +149,7 @@ class ModelSet {
   std::unique_ptr<TextRecognizer> rec_;
   std::unique_ptr<FormulaRecognizer> formula_;
   std::unique_ptr<tn::TableNet> tablenet_;
+  std::unique_ptr<TableCells> cells_;
   std::unique_ptr<on::OrderNet> ordernet_;
   std::unique_ptr<DocOrient> orient_;
 };

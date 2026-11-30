@@ -19,6 +19,12 @@ enum class OcrMode {
   kNone,  // never OCR: text layer + layout only
 };
 
+// Table structure model for D-FINE Table regions (with tables on).
+//   kAuto: the table-cell detector when the engine loaded it (table_cells.h) for regions with interior
+//          vertical rules it covered well, LayoutNet for the others; LayoutNet alone without it.
+//   kCells: the cell detector only.  kLayoutNet: LayoutNet only.
+enum class TableModel { kAuto, kCells, kLayoutNet };
+
 // Per-document options; models are chosen per engine (ModelConfig).
 struct ParseOptions {
   int ocr_dpi = 150;  // render DPI for pages that need OCR (capped at a 2200 px long side)
@@ -27,6 +33,7 @@ struct ParseOptions {
   // Table structure from LayoutNet in D-FINE Table regions (if the engine loaded it); otherwise,
   // or where the model finds no table, cells come from span geometry (table_grid.h).
   bool tables = true;
+  TableModel table_model = TableModel::kAuto;
   // With tables, text-only pages render at least this DPI: LayoutNet's ruling lines and image
   // branch were trained on 150 DPI renders (text-only pages otherwise render just large enough
   // for the 960 px layout canvas, ~80 DPI for A4). 0 keeps the small render.
@@ -128,7 +135,8 @@ struct ParseStats {
   int formulas = 0, formula_batches = 0, formula_steps = 0;
   double formula_ms = 0;
 
-  int table_pages = 0, model_tables = 0;  // pages LayoutNet ran on, tables it returned
+  int table_pages = 0, model_tables = 0;  // pages with Table regions the table models ran on, tables they returned
+  int cell_tables = 0;                    // of those, tables from the cell detector (table_cells.h)
   double table_ms = 0;                    // LayoutNet on the assembly threads (features, net, decode)
   int order_pages = 0;                     // pages ordered by OrderNet (the rest: XY-cut)
   double order_ms = 0;                     // OrderNet on the assembly threads (features, net, decode, Markdown)

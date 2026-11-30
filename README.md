@@ -35,7 +35,7 @@ large GPU and a Python runtime. hyperparse is built to do the same job on a sing
 | Text | Keeps the PDF's text layer where it is usable and runs OCR elsewhere, per page or per region. Scans that are sideways or upside down are turned upright first, and so are pages whose text runs sideways, such as a landscape table on a portrait page. |
 | OCR models | PP-OCRv6 in three sizes (tiny, small, medium), chosen separately for text detection and recognition. Tiny is the default. |
 | Reading order | OrderNet orders the lines on each page and groups them into paragraphs, headings and lists. XY-cut ordering is available as a fallback. |
-| Tables | LayoutNet recovers rows, columns, spanning cells and header rows, written as HTML inside the Markdown and cleaned up the way LiteParse does. Without LayoutNet, tables are built from the text positions. |
+| Tables | LayoutNet recovers rows, columns, spanning cells and header rows, written as HTML inside the Markdown and cleaned up the way LiteParse does. With the optional table-cell detector installed (see [Table-cell detector](#table-cell-detector)), ruled tables take their structure from detected cells instead. Without LayoutNet, tables are built from the text positions. |
 | Formulas | Display formulas become LaTeX. Inline math in PDFs made with TeX is read from the PDF's glyphs. |
 | Styles | Bold, italic, code, strikethrough, underline, superscripts and subscripts from the text layer are kept as Markdown. |
 | Images | Pictures, charts, chemical structures, stamps, tables and formulas can be saved as PNG files and linked from the Markdown. See [Extracting images and tables](#extracting-images-and-tables). |
@@ -82,12 +82,30 @@ hyperparse <in.pdf> [options]
 | `--det-model`, `--rec-model`, `--ocr-model` | OCR model size for detection, recognition, or both: `tiny` (default), `small` or `medium`. |
 | `--no-formula` | Skip formula recognition. |
 | `--no-tables` | Build tables from text positions instead of the LayoutNet model. |
+| `--table-model auto\|cells\|layoutnet` | Which model gives table structure. `auto` (default) uses the table-cell detector for ruled tables when it is installed and LayoutNet for the rest; `cells` uses the detector for every table; `layoutnet` never uses it. Server: `table_model=` per request, `--table-model` for the default. |
 | `--no-ordernet` | Use XY-cut reading order instead of the OrderNet model. |
 | `--gpu-memory auto\|full` | `auto` leaves out the formula model, then LayoutNet, if the GPU has too little free memory (default). `full` loads everything. |
 | `--models DIR` | Use model files from a local folder instead of Hugging Face. |
 | `--prepare-models` | Download the models, build the engines and exit. |
 
 Run `hyperparse --help` for the full list, including worker counts and engine precision settings.
+
+### Table-cell detector
+
+An optional YOLOv8 table-cell detector (640 x 640, from a phone OCR stack) reads ruled tables
+better than LayoutNet. hp does not download it: put `table_cells_fp16.onnx` in
+`~/.local/share/hyperparse/local-models/` (or the folder `$HYPERPARSE_LOCAL_MODELS` names) and the
+next run builds its engine. Each Table region is then cropped, deskewed and letterboxed, its cells
+are detected and clustered into rows and columns, and the page's words fill them. In `auto` mode a
+table without interior vertical rules, or one whose cells the detector mostly missed, keeps
+LayoutNet's structure.
+
+| Benchmark | LayoutNet | `auto` |
+|---|---|---|
+| OmniDocBench, 597 tables (TEDS) | 0.643 | **0.726** |
+| 270 synthetic tables: clean, text layer, scan (TEDS) | 0.830, 0.817, 0.583 | **0.846, 0.831, 0.596** |
+| olmOCR-bench table tests | 75.4 | **76.4** |
+| OmniParseBench (tables_derived) | 76.0 (76.8) | 76.0 (76.9) |
 
 ### Extracting images and tables
 

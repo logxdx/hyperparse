@@ -131,6 +131,8 @@ add_library(hp_core STATIC
   src/tablenet/features.cu
   src/dfine_layout.cpp
   src/orient.cpp
+  src/table_cells.cpp
+  src/table_cells.cu
   src/style_md.cpp
   src/text_det.cpp
   src/pdf_render.cpp
@@ -220,6 +222,11 @@ add_executable(rec_engine_bench tests/rec_engine_bench.cpp)
 target_link_libraries(rec_engine_bench PRIVATE hp_core)
 target_compile_options(rec_engine_bench PRIVATE -O2 -Wall -Wextra)
 set_target_properties(rec_engine_bench PROPERTIES BUILD_RPATH "${TRT_LIB_DIR};${PDFIUM_DIR}/lib")
+add_executable(table_cells_test tests/table_cells_test.cpp)
+target_link_libraries(table_cells_test PRIVATE hp_core)
+target_compile_options(table_cells_test PRIVATE -O2 -Wall -Wextra)
+set_target_properties(table_cells_test PROPERTIES BUILD_RPATH "${TRT_LIB_DIR};${PDFIUM_DIR}/lib")
+
 add_executable(table_fix_test tests/table_fix_test.cpp)
 target_link_libraries(table_fix_test PRIVATE hp_core)
 target_compile_options(table_fix_test PRIVATE -O2 -Wall -Wextra)

@@ -40,6 +40,9 @@ constexpr const char *kUsage =
     "  --no-tables            don't load LayoutNet (table cells from text geometry instead)\n"
     "  --no-ordernet          don't load OrderNet (reading order by XY-cut instead)\n"
     "  --tables-precision P   LayoutNet engine: fp16 (default) | int8\n"
+    "  --table-model M        default table model per request (table_model=): auto (the\n"
+    "                         table-cell detector for ruled tables when installed,\n"
+    "                         LayoutNet for the others), cells, layoutnet\n"
     "  --order-precision P    OrderNet engine: fp16 (default) | int8\n";
 
 int to_int(const std::string &k, const std::string &v) {
@@ -59,7 +62,7 @@ std::string env_name(const std::string &flag) {
 const std::vector<std::string> kValueFlags = {
     "--host",       "--port",     "--io-threads", "--max-queue", "--queue-timeout-ms", "--max-body-mb", "--max-pages",
     "--shutdown-grace", "--idle-unload", "--models", "--workers",  "--det-side",         "--rec",
-    "--concurrent-docs", "--assembly-threads", "--gpu-memory", "--ocr-model", "--det-model", "--rec-model"};
+    "--concurrent-docs", "--assembly-threads", "--gpu-memory", "--ocr-model", "--det-model", "--rec-model", "--table-model"};
 const std::vector<std::string> kSwitches = {"--prepare-only", "--no-warmup", "--no-ocr", "--no-formula", "--no-tables", "--no-ordernet"};
 
 }  // namespace
@@ -104,6 +107,13 @@ ServerConfig parse_server_config(int argc, char **argv) {
     else if (k == "--no-formula") c.engine.models.formula = false;
     else if (k == "--no-tables") c.engine.models.tables = false;
     else if (k == "--no-ordernet") c.engine.models.ordernet = false;
+    else if (k == "--table-model") {
+      const std::string v = next();
+      if (v == "auto") c.table_model = hp::TableModel::kAuto;
+      else if (v == "cells") c.table_model = hp::TableModel::kCells;
+      else if (v == "layoutnet") c.table_model = hp::TableModel::kLayoutNet;
+      else throw std::runtime_error("--table-model auto|cells|layoutnet");
+    }
     else if (k == "--tables-precision" || k == "--order-precision") {
       const std::string v = next();
       if (v != "fp16" && v != "int8") throw std::runtime_error(k + " fp16|int8");

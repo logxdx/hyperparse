@@ -97,6 +97,12 @@ ModelSet::ModelSet(const ModelConfig &cfg) : cfg_(cfg) {
     tablenet_ = std::make_unique<tn::TableNet>();
     const std::string plan = d + "/" + table_plan(cfg_.tables_precision);
     if (!tablenet_->load(plan)) throw std::runtime_error("LayoutNet load failed: " + plan);
+    // Table-cell detector: optional, a local model (its plan exists only when the local models dir
+    // carried table_cells_fp16.onnx when the engines were prepared).
+    if (cfg_.table_cells && std::ifstream(d + "/" + kCellsPlan).good()) {
+      cells_ = std::make_unique<TableCells>();
+      if (!cells_->load(d + "/" + kCellsPlan)) throw std::runtime_error("table-cell detector load failed: " + d);
+    }
     load_times_.tables_ms = ms_since(t);
     mark(load_times_.tables_mib);
   }
