@@ -45,7 +45,7 @@ struct ModelConfig {
   bool tables = true;            // load LayoutNet (table structure in Table layout regions)
   bool ordernet = true;          // load OrderNet (reading order and block structure)
   bool orient = true;            // load the page-orientation model when the models dir has it (orient.h)
-  bool table_cells = true;       // load the table-cell detector when the local models dir has it (table_cells.h)
+  bool table_cells = true;       // load the table-cell detector when the models dir has it (table_cells.h)
   std::string tables_precision = "fp16";  // LayoutNet plan: fp16 | int8
   std::string order_precision = "fp16";   // OrderNet plan: fp16 | int8
   RecMode rec = RecMode::kColumnBudget;

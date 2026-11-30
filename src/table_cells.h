@@ -14,8 +14,8 @@
 // OmniParseBench 76.0 vs 76.0 (tables_derived 76.9 vs 76.8). The detector alone (kCells): OmniDocBench
 // 0.755 but OmniParseBench 68.4 (academic, borderless tables).
 //
-// The model file is not distributed with hp: it is loaded from the local models directory
-// (local_models_dir(), table_cells_fp16.onnx) when present; without it every table is LayoutNet's.
+// The model is table_cells_fp16.onnx in the models repo (logxdx/hyperparse-models; testing only, no
+// licence granted); with a snapshot that lacks it every table is LayoutNet's.
 #include <array>
 #include <atomic>
 #include <cstdint>

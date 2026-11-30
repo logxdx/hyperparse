@@ -98,7 +98,7 @@ bool needed(const ModelAsset &a, const ModelNeeds &n) {
 
 bool plans_ready(const fs::path &dir, ModelNeeds n) {
   for (const PlanSpec &s : plan_specs())
-    if (needed(s, n) && !fs::exists(dir / s.plan) && !(s.optional && !fs::exists(onnx_path(s, dir.string())))) return false;
+    if (needed(s, n) && !fs::exists(dir / s.plan) && !(s.optional && !fs::exists(dir / s.onnx))) return false;
   for (const ModelAsset &a : model_assets())
     if (needed(a, n) && !fs::exists(dir / a.path)) return false;
   return true;
@@ -316,7 +316,7 @@ bool snapshot_covers(const fs::path &snap, ModelNeeds needs) {
   for (const PlanSpec &s : plan_specs())
     // An optional model (doc_ori.onnx) counts too when online, so a snapshot cached before it was
     // added is fetched again; offline, such a snapshot runs without it.
-    if (needed(s, needs) && !s.local && (!s.optional || env("HF_HUB_OFFLINE") != "1") && !listed(s.onnx)) return false;
+    if (needed(s, needs) && (!s.optional || env("HF_HUB_OFFLINE") != "1") && !listed(s.onnx)) return false;
   for (const ModelAsset &a : model_assets())
     if (needed(a, needs) && !listed(a.path)) return false;
   return true;
@@ -408,7 +408,7 @@ std::string plan_source_key(const PlanSpec &s, const fs::path &onnx_dir) {
   if (m.is_object() && m.contains("files"))
     for (const json &f : m["files"])
       if (f.at("path") == s.onnx) sha = f.at("sha256").get<std::string>();
-  if (sha.empty() && fs::exists(onnx_path(s, onnx_dir.string()))) sha = sha256_file(onnx_path(s, onnx_dir.string()));
+  if (sha.empty() && fs::exists(onnx_dir / s.onnx)) sha = sha256_file(onnx_dir / s.onnx);
   std::string key = sha + " ws=" + std::to_string(s.workspace_gb) + (s.logits_output ? " logits_fp16" : "");
   if (s.host_shapes) key += " host_shapes";
   for (const std::string &sc : s.fp16_scopes) key += " fp16:" + sc;
@@ -477,7 +477,7 @@ void ensure_engines(const fs::path &onnx_dir, const fs::path &plan_dir, ModelNee
     return fs::exists(src) && read_text(src) != plan_source_key(s, onnx_dir);
   };
   for (const PlanSpec &s : plan_specs())
-    if (needed(s, needs) && (!fs::exists(plan_dir / s.plan) || stale(s)) && !(s.optional && !fs::exists(onnx_path(s, onnx_dir.string()))))
+    if (needed(s, needs) && (!fs::exists(plan_dir / s.plan) || stale(s)) && !(s.optional && !fs::exists(onnx_dir / s.onnx)))
       todo.push_back(&s);
   if (!todo.empty())
     std::fprintf(stderr, "preparing %zu TensorRT engine(s) with TensorRT %s in %s (one-time; minutes)\n", todo.size(),

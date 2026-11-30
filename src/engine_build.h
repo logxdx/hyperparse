@@ -29,8 +29,6 @@ struct PlanSpec {
   std::string variant = {};  // precision variant ("fp16", "int8") for models that have several; "" = the only one
   // Built and loaded only when its ONNX is in the models dir (a model the HF repo may not carry yet).
   bool optional = false;
-  // Not in the HF repo at all: the ONNX is read from local_models_dir() (set optional too).
-  bool local = false;
   // Shape-vector scatters rewritten as slices + concat, so that every shape is known on the host
   // and enqueueV3 neither waits for the GPU nor breaks CUDA graph capture (engine_build.cpp).
   bool host_shapes = false;
@@ -78,13 +76,9 @@ inline constexpr const char *kLayoutPlan = "dfine_960_fp16bb.plan";
 // variants: tablenet_<v>.onnx / order_<v>.onnx -> tablenet_<v>.plan / order_<v>.plan, v = fp16 | int8.
 inline std::string table_plan(const std::string &variant) { return "tablenet_" + variant + ".plan"; }
 inline std::string order_plan(const std::string &variant) { return "order_" + variant + ".plan"; }
-// Table-cell detector (table_cells.h), FP16; a local model (PlanSpec::local).
+// Table-cell detector (table_cells.h), FP16; optional (models repo snapshots from before it was added).
 inline constexpr const char *kCellsOnnx = "table_cells_fp16.onnx";
 inline constexpr const char *kCellsPlan = "table_cells_fp16.plan";
-// Models hp does not download: $HYPERPARSE_LOCAL_MODELS, else ~/.local/share/hyperparse/local-models.
-std::string local_models_dir();
-// Where a spec's ONNX is: local_models_dir() for a local model, else onnx_dir.
-std::string onnx_path(const PlanSpec &s, const std::string &onnx_dir);
 
 // Every engine hp loads, in build order.
 const std::vector<PlanSpec> &plan_specs();

@@ -41,8 +41,8 @@ constexpr const char *kUsage =
     "  --no-ordernet          don't load OrderNet (reading order by XY-cut instead)\n"
     "  --tables-precision P   LayoutNet engine: fp16 (default) | int8\n"
     "  --table-model M        default table model per request (table_model=): auto (the\n"
-    "                         table-cell detector for ruled tables when installed,\n"
-    "                         LayoutNet for the others), cells, layoutnet\n"
+    "                         table-cell detector for ruled tables, LayoutNet for the\n"
+    "                         others), cells, layoutnet\n"
     "  --order-precision P    OrderNet engine: fp16 (default) | int8\n";
 
 int to_int(const std::string &k, const std::string &v) {
