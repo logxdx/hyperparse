@@ -8,6 +8,7 @@
 
 #include <drogon/HttpAppFramework.h>
 
+#include "doc_assembly.h"
 #include "page_json.h"
 #include "metrics.h"
 #include "request.h"
@@ -61,7 +62,16 @@ bool enqueue(ServerContext &ctx, std::function<void(const JobStart &)> job, cons
   }
 }
 
-drogon::HttpResponsePtr markdown_response(const std::vector<PageResult> &pages) {
+drogon::HttpResponsePtr markdown_response(const std::vector<PageResult> &pages_in) {
+  // Document-level assembly (doc_assembly.h) over the pages' Markdown.
+  std::vector<PageResult> pages = pages_in;
+  {
+    std::vector<std::string> md_pages;
+    for (const auto &p : pages) md_pages.push_back(p.ok ? p.markdown : std::string());
+    hp::assemble_document(md_pages);
+    for (size_t i = 0; i < pages.size(); ++i)
+      if (pages[i].ok) pages[i].markdown = std::move(md_pages[i]);
+  }
   std::string md;
   for (const auto &p : pages) {
     md += "<!-- page " + std::to_string(p.page + 1);

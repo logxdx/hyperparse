@@ -1,8 +1,8 @@
 #pragma once
 // Typographic punctuation folded to ASCII, as LiteParse does at extraction (extract.rs normalize_punct), so that
-// output matches plain transcriptions: curly single quotes and the prime -> ', curly double quotes and the double
-// prime -> ", the dash family (hyphen, non-breaking hyphen, figure / en / em dash, horizontal bar, minus) -> -, and
-// the ellipsis -> "...". olmOCR-bench's answers are plain ASCII: hp's curly apostrophes alone failed ~30 of its
+// output matches plain transcriptions: curly single quotes -> ', curly double quotes -> ", the dash family (hyphen,
+// non-breaking hyphen, figure / en / em dash, horizontal bar) -> -, and the ellipsis -> "...". Unlike LiteParse,
+// the minus sign and the primes stay: they are math (PB-1's LaTeX rules went 4 -> 1 of 123 with them folded). olmOCR-bench's answers are plain ASCII: hp's curly apostrophes alone failed ~30 of its
 // multi_column tests. HP_KEEP_TYPOGRAPHY=1 keeps the characters as the document has them.
 #include <cstdlib>
 #include <string>
@@ -20,9 +20,9 @@ inline bool keep_typography() {
 // The ASCII form of c, or 0 when c is kept as it is. The ellipsis has no one-character form (see fold_typography).
 inline char ascii_punct(char32_t c) {
   switch (c) {
-    case 0x2018: case 0x2019: case 0x201A: case 0x2032: return '\'';
-    case 0x201C: case 0x201D: case 0x201E: case 0x2033: return '"';
-    case 0x2010: case 0x2011: case 0x2012: case 0x2013: case 0x2014: case 0x2015: case 0x2212: return '-';
+    case 0x2018: case 0x2019: case 0x201A: return '\'';
+    case 0x201C: case 0x201D: case 0x201E: return '"';
+    case 0x2010: case 0x2011: case 0x2012: case 0x2013: case 0x2014: case 0x2015: return '-';
     default: return 0;
   }
 }

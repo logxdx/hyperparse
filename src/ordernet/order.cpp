@@ -999,6 +999,7 @@ std::string page_markdown(const std::vector<Line> &lines, const std::vector<int>
       if (bold || tall) cls[k] = kSection;
     }
   }
+  size_t first_note = std::string::npos;
   // Footnotes go to the end of the page, in their order: wherever the order model put them (the foot of a
   // column), they would sit between a paragraph and its continuation.
   if (floats) {
@@ -1009,12 +1010,16 @@ std::string page_markdown(const std::vector<Line> &lines, const std::vector<int>
       (note ? notes : body).push_back(std::move(blocks[k]));
       (note ? notes_cls : body_cls).push_back(cls[k]);
     }
+    first_note = notes.empty() ? std::string::npos : body.size();
     body.insert(body.end(), std::make_move_iterator(notes.begin()), std::make_move_iterator(notes.end()));
     body_cls.insert(body_cls.end(), notes_cls.begin(), notes_cls.end());
     blocks = std::move(body), cls = std::move(body_cls);
   }
   std::vector<std::string> parts;
-  for (size_t k = 0; k < blocks.size(); ++k) block_part(parts, blocks[k], lines, cls[k], keep_furniture, md);
+  for (size_t k = 0; k < blocks.size(); ++k) {
+    if (k == first_note) parts.push_back("<!-- footnotes -->");  // doc_assembly.h: the page's body ends here
+    block_part(parts, blocks[k], lines, cls[k], keep_furniture, md);
+  }
   std::string out;
   for (const auto &p : parts) {
     if (p.empty()) continue;

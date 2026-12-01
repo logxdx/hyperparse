@@ -136,6 +136,7 @@ add_library(hp_core STATIC
   src/script_router.cpp
   src/script_router.cu
   src/ocr_style.cpp
+  src/doc_assembly.cpp
   src/ocr_style.cu
   src/script_text.cpp
   src/style_md.cpp

@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include "doc_assembly.h"
 #include "engine.h"
 #include "model_store.h"
 #include "page_json.h"
@@ -271,6 +272,10 @@ int main(int argc, char **argv) try {
   if (a.parse.extract) std::fprintf(stderr, "%d images extracted to %s\n", n_images, ext_dir.c_str());
   if (!a.md.empty()) {
     std::ofstream md(a.md);
+    md_pages.resize(static_cast<size_t>(std::max(stats.pages, 0)));
+    const hp::DocAssemblyStats ds = hp::assemble_document(md_pages);
+    std::fprintf(stderr, "  document: %d furniture blocks left out, %d paragraphs joined across pages\n",
+                 ds.furniture_blocks, ds.joined_paragraphs);
     for (int p = 0; p < stats.pages; ++p)
       md << "<!-- page " << p + 1 << " -->\n\n" << (p < static_cast<int>(md_pages.size()) ? md_pages[p] : "") << "\n\n";
   }
