@@ -102,6 +102,31 @@ void merge_adjacent_emphasis(std::string &md) {
       else
         p += from.size();
     }
+  // A word hyphenated across the line break where a style ends at the hyphen ("d'Am-** boise") or starts
+  // after it ("me- *mahami"): the word is joined and taken whole into the style ("d'Amboise**", "*memahami").
+  static constexpr std::string_view kMarks[][2] = {{"***", "***"}, {"**", "**"}, {"*", "*"}, {"~~", "~~"},
+                                                   {"<u>", "</u>"}, {"<mark>", "</mark>"}};
+  auto is_lower = [](char c) { return c >= 'a' && c <= 'z'; };
+  for (const auto &mk : kMarks) {
+    const std::string close = std::string("-") + std::string(mk[1]) + " ";
+    for (size_t p = md.find(close); p != std::string::npos; p = md.find(close, p + 1)) {
+      const size_t w0 = p + close.size();
+      if (p == 0 || !is_alpha(md[p - 1]) || w0 >= md.size() || !is_lower(md[w0])) continue;
+      if (mk[1] == std::string_view("*") && md[p + 2] == '*') continue;  // "-** " is the bold case
+      size_t w1 = w0;
+      while (w1 < md.size() && is_alpha(md[w1])) ++w1;
+      md.replace(p, w1 - p, md.substr(w0, w1 - w0) + std::string(mk[1]));
+    }
+    const std::string open = std::string("- ") + std::string(mk[0]);
+    for (size_t p = md.find(open); p != std::string::npos; p = md.find(open, p + 1)) {
+      const size_t a = p + open.size();
+      if (p == 0 || !is_alpha(md[p - 1]) || a >= md.size() || !is_lower(md[a])) continue;
+      if (mk[0] == std::string_view("*") && md[a - 1] == '*' && p + 3 < md.size() && md[p + 3] == '*') continue;
+      size_t s = p;
+      while (s > 0 && is_alpha(md[s - 1])) --s;
+      md.replace(s, a - s, std::string(mk[0]) + md.substr(s, p - s));
+    }
+  }
   static constexpr std::pair<std::string_view, std::string_view> kJoins[] = {
       {"~~ ~~", " "}, {"</u> <u>", " "}, {"</u><u>", ""}, {"</mark> <mark>", " "}, {"</mark><mark>", ""},
       {"*** ***", " "}, {"** **", " "}, {"` `", " "}};

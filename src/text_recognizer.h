@@ -10,6 +10,7 @@
 //   kWidthBucket  PaddleRec (core/recognition): up to 32 lines per
 //                 width bucket, CUDA graphs per static profile. Kept for A/B runs.
 
+#include <cstdint>
 #include <iterator>
 #include <memory>
 #include <span>
@@ -32,9 +33,17 @@ struct RecGroup {
   bool no_cjk;
 };
 
+// A decoded character: its byte offset in the line's text and its position along the line, 0..1 of the crop
+// width (from its CTC step: a coarse position, about a third of a letter at the recogniser's 48 px height).
+struct CharX {
+  uint32_t byte;
+  float x;
+};
+
 class TextRecognizer {
  public:
   using Texts = std::vector<std::pair<std::string, float>>;
+  using Positions = std::vector<std::vector<CharX>>;
   virtual ~TextRecognizer() = default;
   // (text, confidence) per box, in input order. May synchronize `stream`.
   // no_cjk: decode with the CJK classes excluded (script.h).
@@ -54,6 +63,8 @@ class TextRecognizer {
     }
   }
   [[nodiscard]] virtual Texts collect() { return std::move(pending_); }
+  // The character positions of the last collect()'s texts, when the recogniser keeps them (else empty).
+  [[nodiscard]] virtual Positions take_positions() { return {}; }
 
  protected:
   Texts pending_;

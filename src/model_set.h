@@ -19,6 +19,7 @@
 #include "formula.h"
 #include "model_store.h"
 #include "orient.h"
+#include "ocr_style.h"
 #include "script_router.h"
 #include "table_cells.h"
 #include "text_det.h"
@@ -41,6 +42,11 @@ struct ModelConfig {
   // PP-OCRv6 tiers for text detection and recognition: tiny | small | medium (engine_build.h).
   std::string det_tier = "tiny";
   std::string rec_tier = "tiny";
+  // Small text: detected lines at most fine_pt high (points) are read by a second, larger recognizer tier
+  // ("" = none; ignored when it is rec_tier). Small print is where the small tiers lose most (olmOCR
+  // long_tiny_text, small tier: 80.3 -> 84.8 with medium on every line).
+  std::string fine_tier = {};
+  float fine_pt = 10.5f;
   bool ocr = true;               // load det + rec; without them, pages without a text layer get layout only
   bool formula = true;           // load PP-FormulaNet-S
   bool tables = true;            // load LayoutNet (table structure in Table layout regions)
@@ -57,7 +63,8 @@ struct ModelConfig {
 inline ModelNeeds model_needs(const ModelConfig &cfg) {
   return {cfg.ocr,         cfg.formula,          cfg.tables,
           cfg.ordernet,    cfg.tables_precision, cfg.order_precision,
-          cfg.rec == RecMode::kWidthBucket,      cfg.det_tier, cfg.rec_tier};
+          cfg.rec == RecMode::kWidthBucket,      cfg.det_tier, cfg.rec_tier,
+          cfg.fine_tier == cfg.rec_tier ? std::string() : cfg.fine_tier};
 }
 
 // Wall time per component while constructing a ModelSet: plan read +
@@ -131,8 +138,12 @@ class ModelSet {
   [[nodiscard]] bool has_router() const { return router_ != nullptr; }
   [[nodiscard]] ScriptRouter &router() { return *router_; }
   [[nodiscard]] TextDet &det() { return *det_; }
+  [[nodiscard]] InkProbe &ink() { return ink_; }
   [[nodiscard]] CropBatch &det_crops() { return det_crops_; }
   [[nodiscard]] TextRecognizer &rec() { return *rec_; }
+  [[nodiscard]] bool has_fine_rec() const { return fine_rec_ != nullptr; }
+  [[nodiscard]] TextRecognizer &fine_rec() { return *fine_rec_; }
+  [[nodiscard]] float fine_pt() const { return cfg_.fine_pt; }
   [[nodiscard]] FormulaRecognizer &formula() { return *formula_; }
   [[nodiscard]] cudaStream_t ocr_stream() const { return ocr_stream_; }
   [[nodiscard]] cudaStream_t formula_stream() const { return formula_stream_; }
@@ -151,12 +162,14 @@ class ModelSet {
   std::unique_ptr<TextDet> det_;
   CropBatch det_crops_;
   std::unique_ptr<TextRecognizer> rec_;
+  std::unique_ptr<TextRecognizer> fine_rec_;  // small text (ModelConfig::fine_tier)
   std::unique_ptr<FormulaRecognizer> formula_;
   std::unique_ptr<tn::TableNet> tablenet_;
   std::unique_ptr<TableCells> cells_;
   std::unique_ptr<on::OrderNet> ordernet_;
   std::unique_ptr<DocOrient> orient_;
   std::unique_ptr<ScriptRouter> router_;
+  InkProbe ink_;  // OCR'd word spaces and styles (ocr_style.h)
 };
 
 }  // namespace hp

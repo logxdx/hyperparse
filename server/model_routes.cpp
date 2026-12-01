@@ -116,7 +116,7 @@ void queued_op(ServerContext &ctx, Callback &&callback, void (Engine::*op)(), co
 // returns the models folder it prints. Throws with the child's exit status on failure.
 std::string prepare_in_child(const ServerContext &ctx, const ModelConfig &m) {
   std::vector<std::string> args = {"hyperparse_server", "--prepare-only", "--det-model", m.det_tier, "--rec-model",
-                                   m.rec_tier, "--tables-precision", m.tables_precision, "--order-precision",
+                                   m.rec_tier, "--small-text-model", m.fine_tier.empty() ? "none" : m.fine_tier, "--tables-precision", m.tables_precision, "--order-precision",
                                    m.order_precision, "--rec", m.rec == RecMode::kWidthBucket ? "bucket" : "budget"};
   if (!m.formula) args.push_back("--no-formula");
   if (!m.tables) args.push_back("--no-tables");

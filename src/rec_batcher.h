@@ -42,6 +42,7 @@ class RecBatcher final : public TextRecognizer {
   // decode waits for collect().
   void enqueue(const hp::core::GpuImage &img, std::span<const RecGroup> groups, cudaStream_t stream) override;
   [[nodiscard]] Texts collect() override;
+  [[nodiscard]] Positions take_positions() override { return std::move(pos_); }
   int batches_run = 0, lines_run = 0, split_lines_run = 0;  // split: lines read in pieces
 
  private:
@@ -74,6 +75,7 @@ class RecBatcher final : public TextRecognizer {
   };
   std::vector<Piece> piece_;  // packed piece -> its output line
   int n_out_ = 0;
+  Positions pos_;  // of the last collect()
   CudaEvent done_;
 };
 

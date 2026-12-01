@@ -61,6 +61,8 @@ constexpr const char *kUsage =
     "  --det-model M          PP-OCRv6 text detector: tiny (default) | small | medium\n"
     "  --rec-model M          PP-OCRv6 text recognizer: tiny (default) | small | medium\n"
     "  --ocr-model M          both of the above\n"
+    "  --small-text-model M   recognizer for lines at most --small-text-pt high: none | tiny | small | medium (none)\n"
+    "  --small-text-pt N      small-text line height, points (10.5)\n"
     "\n"
     "Engine:\n"
     "  --workers N            page-rendering worker processes (0 = auto)\n"
@@ -141,6 +143,12 @@ Args parse_args(int argc, char **argv) {
       if (k != "--rec-model") a.engine.models.det_tier = v;
       if (k != "--det-model") a.engine.models.rec_tier = v;
     }
+    else if (k == "--small-text-model") {
+      const std::string v = next();
+      if (v != "none" && v != "tiny" && v != "small" && v != "medium") throw std::runtime_error(k + " none|tiny|small|medium");
+      a.engine.models.fine_tier = v == "none" ? "" : v;
+    }
+    else if (k == "--small-text-pt") a.engine.models.fine_pt = std::stof(next());
     else if (k == "--rec") {
       const std::string v = next();
       if (v != "budget" && v != "bucket") throw std::runtime_error("--rec budget|bucket");

@@ -53,7 +53,8 @@ GpuInfo query_gpu() {
 double estimate_mib(const ModelConfig &c) {
   const ModelMiB &m = kModelMiB;
   double mib = m.base + m.layout;
-  if (c.ocr) mib += det_mib(c.det_tier) + rec_mib(c.rec_tier) + (c.orient ? m.orient : 0);
+  if (c.ocr) mib += det_mib(c.det_tier) + rec_mib(c.rec_tier) +
+                    (!c.fine_tier.empty() && c.fine_tier != c.rec_tier ? rec_mib(c.fine_tier) : 0) + (c.orient ? m.orient : 0);
   if (c.formula) mib += m.formula;
   if (c.tables) mib += m.tables;
   if (c.ordernet) mib += m.order;

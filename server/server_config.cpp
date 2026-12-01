@@ -35,6 +35,8 @@ constexpr const char *kUsage =
     "  --det-model M          PP-OCRv6 text detector: tiny (default) | small | medium\n"
     "  --rec-model M          PP-OCRv6 text recognizer: tiny (default) | small | medium\n"
     "  --ocr-model M          both of the above\n"
+    "  --small-text-model M   recognizer for lines at most --small-text-pt high: none | tiny | small | medium (none)\n"
+    "  --small-text-pt N      small-text line height, points (10.5)\n"
     "  --no-ocr               don't load det/rec (text layer + layout only)\n"
     "  --no-formula           don't load the formula model\n"
     "  --no-tables            don't load LayoutNet (table cells from text geometry instead)\n"
@@ -64,7 +66,8 @@ std::string env_name(const std::string &flag) {
 const std::vector<std::string> kValueFlags = {
     "--host",       "--port",     "--io-threads", "--max-queue", "--queue-timeout-ms", "--max-body-mb", "--max-pages",
     "--shutdown-grace", "--idle-unload", "--models", "--workers",  "--det-side",         "--rec",
-    "--concurrent-docs", "--assembly-threads", "--gpu-memory", "--ocr-model", "--det-model", "--rec-model", "--table-model"};
+    "--concurrent-docs", "--assembly-threads", "--gpu-memory", "--ocr-model", "--det-model", "--rec-model",
+    "--small-text-model", "--small-text-pt", "--table-model"};
 const std::vector<std::string> kSwitches = {"--prepare-only", "--no-warmup", "--no-ocr", "--no-formula", "--no-tables", "--no-ordernet", "--no-scripts"};
 
 }  // namespace
@@ -128,6 +131,12 @@ ServerConfig parse_server_config(int argc, char **argv) {
       if (k != "--rec-model") c.engine.models.det_tier = v;
       if (k != "--det-model") c.engine.models.rec_tier = v;
     }
+    else if (k == "--small-text-model") {
+      const std::string v = next();
+      if (v != "none" && v != "tiny" && v != "small" && v != "medium") throw std::runtime_error(k + " none|tiny|small|medium");
+      c.engine.models.fine_tier = v == "none" ? "" : v;
+    }
+    else if (k == "--small-text-pt") c.engine.models.fine_pt = std::stof(next());
     else if (k == "--prepare-only") c.prepare_only = true;
     else if (k == "--rec") {
       const std::string v = next();

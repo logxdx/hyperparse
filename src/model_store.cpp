@@ -86,14 +86,15 @@ bool needed(ModelGroup g, ModelNeeds n) {
 // A plan is needed when its group is, and (models with precision variants) it is the chosen one.
 bool needed(const PlanSpec &s, const ModelNeeds &n) {
   if (!needed(s.group, n)) return false;
-  if (!s.ocr_tier.empty() && s.ocr_tier != (s.ocr_rec ? n.rec_tier : n.det_tier)) return false;
+  if (!s.ocr_tier.empty() && !(s.ocr_rec ? s.ocr_tier == n.rec_tier || s.ocr_tier == n.fine_tier : s.ocr_tier == n.det_tier))
+    return false;
   if (s.variant.empty()) return true;
   if (s.group == ModelGroup::kOcr) return s.variant == (n.rec_probs ? "probs" : "logits");
   return s.variant == (s.group == ModelGroup::kTables ? n.tables_precision : n.order_precision);
 }
 
 bool needed(const ModelAsset &a, const ModelNeeds &n) {
-  return needed(a.group, n) && (a.ocr_tier.empty() || a.ocr_tier == n.rec_tier);
+  return needed(a.group, n) && (a.ocr_tier.empty() || a.ocr_tier == n.rec_tier || a.ocr_tier == n.fine_tier);
 }
 
 bool plans_ready(const fs::path &dir, ModelNeeds n) {

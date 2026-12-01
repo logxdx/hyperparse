@@ -59,6 +59,7 @@ struct OcrJob {
   const uint8_t *page = nullptr;  // lane page buffer (u8 BGR)
   std::vector<hp::core::Box> keep;  // boxes sent to rec: detected first, then text-layer-guided
   size_t n_detected = 0;
+  std::vector<size_t> main_idx, fine_idx;  // keep indices read by models.rec() / models.fine_rec() (small text)
   OcrPageResult out;
 };
 

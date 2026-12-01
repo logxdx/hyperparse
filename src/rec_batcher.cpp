@@ -17,6 +17,30 @@
 
 namespace hp {
 
+namespace {
+
+// A decoded character with its position along the line in CTC steps (8 input columns each).
+struct Emit {
+  float at;
+  const std::string *text;
+  float score;
+};
+
+// Joins the emitted characters; records each one's byte offset and position along the line (0..1).
+std::pair<std::string, float> join_emits(const std::vector<Emit> &e, float steps, std::vector<CharX> &pos) {
+  std::string text;
+  float score = 0;
+  pos.clear();
+  for (const Emit &x : e) {
+    pos.push_back({static_cast<uint32_t>(text.size()), steps > 0 ? std::clamp(x.at / steps, 0.f, 1.f) : 0.f});
+    text += *x.text;
+    score += x.score;
+  }
+  return {std::move(text), e.empty() ? 0.f : score / static_cast<float>(e.size())};
+}
+
+}  // namespace
+
 bool RecBatcher::load(const std::string &plan, const std::string &dict) {
   engine_ = std::make_unique<hp::core::engine::TrtEngine>(plan);
   if (!engine_->load()) return false;
@@ -171,6 +195,7 @@ void RecBatcher::enqueue(const hp::core::GpuImage &img, std::span<const RecGroup
 
 TextRecognizer::Texts RecBatcher::collect() {
   Texts out(n_out_);
+  pos_.assign(n_out_, {});
   if (n_out_ == 0) return out;
   CUDA_CHECK(cudaEventSynchronize(done_));
   // Pieces of split lines: each decoded character with its position along the whole line
@@ -188,7 +213,11 @@ TextRecognizer::Texts RecBatcher::collect() {
       const float *sc = h_score_.get() + b.row_off + (size_t)(j - b.beg) * b.T;
       const Piece &p = piece_[j];
       if (p.count == 1) {
-        out[p.out] = hp::core::recognition::ctc_greedy_decode(idx, sc, b.T, labels_);
+        std::vector<Emit> e;
+        for (int t = 0, last = -1; t < b.T; last = idx[t], ++t)
+          if (idx[t] != last && idx[t] != 0 && idx[t] < (int)labels_.size())
+            e.push_back({t + 0.5f, &labels_[idx[t]], sc[t]});
+        out[p.out] = join_emits(e, p.width / 8.f, pos_[p.out]);
         continue;
       }
       std::vector<Glyph> &g = split[p.out];
@@ -202,27 +231,27 @@ TextRecognizer::Texts RecBatcher::collect() {
   // neighbours, so a character in an overlap is taken once, from the piece that sees it
   // further from its edge.
   std::unordered_map<int, std::vector<std::pair<float, float>>> spans;
+  std::unordered_map<int, float> line_cols;  // the whole line's width in columns, from any of its pieces
   for (const Piece &p : piece_)
     if (p.count > 1) {
       auto &v = spans[p.out];
       v.resize(p.count);
       v[p.index] = {p.a, p.b};
+      if (p.b > p.a) line_cols[p.out] = p.width / (p.b - p.a);
     }
   for (auto &[line, glyphs] : split) {
     const auto &v = spans[line];
     std::ranges::stable_sort(glyphs, {}, &Glyph::at);
-    std::string text;
-    float score = 0;
-    int kept = 0;
+    // Positions along the line (0..1) in steps of the whole line's width.
+    const float steps = line_cols[line] / 8.f;
+    std::vector<Emit> e;
     for (const Glyph &g : glyphs) {
       const float lo = g.piece == 0 ? -1.f : 0.5f * (v[g.piece - 1].second + v[g.piece].first);
       const float hi = g.piece + 1 == (int)v.size() ? 2.f : 0.5f * (v[g.piece].second + v[g.piece + 1].first);
       if (g.at < lo || g.at >= hi) continue;
-      text += g.text;
-      score += g.score;
-      ++kept;
+      e.push_back({g.at * steps, &g.text, g.score});
     }
-    out[line] = {std::move(text), kept ? score / kept : 0.f};
+    out[line] = join_emits(e, steps, pos_[line]);
   }
   split_lines_run += (int)split.size();
   batches_run += (int)bs_.size();

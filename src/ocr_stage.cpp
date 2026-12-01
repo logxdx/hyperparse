@@ -177,26 +177,58 @@ void launch_rec(ModelSet &m, OcrJob &job, const PageText &pt, const Route &rt) {
   const hp::core::GpuImage img{const_cast<uint8_t *>(job.page), static_cast<size_t>(g.w) * 3, g.h, g.w};
   // Detected lines and text-layer-guided reads are batched apart (the guided ones
   // without the CJK classes on a non-CJK page), in one enqueue.
-  std::vector<hp::core::Box> detected, guided;
+  // Detected lines of small text go to the small-text recognizer, when there is one.
+  job.main_idx.clear(), job.fine_idx.clear();
+  for (size_t i = 0; i < keep.size(); ++i) {
+    const auto bb = hp::core::aabb(keep[i]);
+    const bool fine = m.has_fine_rec() && i < job.n_detected && static_cast<float>(bb[3] - bb[1]) <= m.fine_pt() * g.px_per_pt() && bb[2] - bb[0] > bb[3] - bb[1];
+    (fine ? job.fine_idx : job.main_idx).push_back(i);
+  }
+  std::vector<hp::core::Box> detected, guided, fine;
+  for (const size_t i : job.main_idx) (i < job.n_detected ? detected : guided).push_back(keep[i]);
+  for (const size_t i : job.fine_idx) fine.push_back(keep[i]);
   std::vector<RecGroup> groups;
-  if (job.n_detected < keep.size() && non_cjk_page(pt)) {
-    detected.assign(keep.begin(), keep.begin() + static_cast<long>(job.n_detected));
-    guided.assign(keep.begin() + static_cast<long>(job.n_detected), keep.end());
+  if (!guided.empty() && non_cjk_page(pt)) {
     if (!detected.empty()) groups.push_back({&detected, false});
     groups.push_back({&guided, true});
   } else {
-    groups.push_back({&keep, false});
+    detected.insert(detected.end(), guided.begin(), guided.end());
+    groups.push_back({&detected, false});
   }
   m.rec().enqueue(img, groups, m.ocr_stream());
+  if (!fine.empty()) {
+    const RecGroup g{&fine, false};
+    m.fine_rec().enqueue(img, std::span<const RecGroup>(&g, 1), m.ocr_stream());
+  }
   job.out.rec_ms += ms_since(t_rec);
 }
 
 OcrPageResult finish_ocr(ModelSet &m, OcrJob &job) {
   const auto t_rec = Clock::now();
-  std::vector<std::pair<std::string, float>> texts = m.rec().collect();
+  std::vector<std::pair<std::string, float>> texts(job.keep.size());
+  TextRecognizer::Positions pos(job.keep.size());
+  {
+    auto t = m.rec().collect();
+    auto p = m.rec().take_positions();
+    for (size_t k = 0; k < job.main_idx.size() && k < t.size(); ++k) {
+      texts[job.main_idx[k]] = std::move(t[k]);
+      if (k < p.size()) pos[job.main_idx[k]] = std::move(p[k]);
+    }
+    if (!job.fine_idx.empty()) {
+      t = m.fine_rec().collect();
+      p = m.fine_rec().take_positions();
+      for (size_t k = 0; k < job.fine_idx.size() && k < t.size(); ++k) {
+        texts[job.fine_idx[k]] = std::move(t[k]);
+        if (k < p.size()) pos[job.fine_idx[k]] = std::move(p[k]);
+      }
+    }
+  }
   OcrPageResult out = std::move(job.out);
   out.rec_ms += ms_since(t_rec);
   // Lines in scripts hp's recognizer does not read are read again by Indra's (script_router.h).
+  std::vector<std::string> before;  // lines the router read again lose their positions
+  if (m.has_router() && !job.keep.empty() && pos.size() == texts.size())
+    for (const auto &t : texts) before.push_back(t.first);
   if (m.has_router() && !job.keep.empty()) {
     const auto t_route = Clock::now();
     const hp::core::GpuImage img{const_cast<uint8_t *>(job.page), static_cast<size_t>(job.g.w) * 3, job.g.h, job.g.w};
@@ -209,6 +241,32 @@ OcrPageResult finish_ocr(ModelSet &m, OcrJob &job) {
   }
 
   const std::vector<hp::core::Box> &keep = job.keep;
+  // Spaces the recogniser missed and word styles, from the pixels (ocr_style.h), on upright detected lines.
+  std::vector<std::vector<StyleRun>> styles(keep.size());
+  static const bool ocr_style = [] {
+    const char *v = std::getenv("HP_OCR_STYLE");
+    return !v || v[0] != '0';
+  }();
+  if (ocr_style && pos.size() == texts.size()) {
+    std::vector<OcrStyleLine> sl;
+    std::vector<size_t> at;
+    for (size_t i = 0; i < job.n_detected && i < keep.size(); ++i) {
+      if (texts[i].second <= kMinRecConfidence || pos[i].empty()) continue;
+      if (!before.empty() && before[i] != texts[i].first) continue;
+      const auto &q = keep[i];
+      const auto bb = hp::core::aabb(q);
+      const int h = bb[3] - bb[1];
+      if (std::abs(q[0][1] - q[1][1]) > h / 5 || std::abs(q[3][1] - q[2][1]) > h / 5) continue;  // skewed
+      sl.push_back({texts[i].first, std::move(pos[i]), {bb[0], bb[1], bb[2], bb[3]}, {}});
+      at.push_back(i);
+    }
+    const hp::core::GpuImage img{const_cast<uint8_t *>(job.page), static_cast<size_t>(job.g.w) * 3, job.g.h, job.g.w};
+    style_ocr_lines(m.ink(), img, sl, m.ocr_stream());
+    for (size_t k = 0; k < sl.size(); ++k) {
+      texts[at[k]].first = std::move(sl[k].text);
+      styles[at[k]] = std::move(sl[k].styles);
+    }
+  }
   static const bool debug = std::getenv("HP_DEBUG_REC") != nullptr;  // dump text-layer-guided reads
   for (size_t i = 0; i < keep.size(); ++i) {
     const auto bb = hp::core::aabb(keep[i]);
@@ -218,7 +276,7 @@ OcrPageResult finish_ocr(ModelSet &m, OcrJob &job) {
                    texts[i].second, texts[i].first.c_str());
     if (texts[i].second <= kMinRecConfidence || texts[i].first.empty()) continue;
     out.lines.push_back({texts[i].first, static_cast<float>(bb[0]), static_cast<float>(bb[1]), static_cast<float>(bb[2]),
-                         static_cast<float>(bb[3]), texts[i].second, true, direct});
+                         static_cast<float>(bb[3]), texts[i].second, true, direct, std::move(styles[i])});
   }
   return out;
 }
