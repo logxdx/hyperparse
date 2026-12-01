@@ -1,6 +1,7 @@
 #include "rec_batcher.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <unordered_map>
 #include <string>
@@ -14,6 +15,7 @@
 #include "core/recognition/ctc_decode.h"
 #include "core/recognition/rec_geometry.h"
 #include "script.h"
+#include "typography.h"
 
 namespace hp {
 
@@ -28,12 +30,21 @@ struct Emit {
 
 // Joins the emitted characters; records each one's byte offset and position along the line (0..1).
 std::pair<std::string, float> join_emits(const std::vector<Emit> &e, float steps, std::vector<CharX> &pos) {
+  // A line otherwise in Latin letters reads "一" (U+4E00, one stroke) only where the print has a dash.
+  static const std::string kYi = "\xE4\xB8\x80", kDash = "-";
+  int latin = 0, cjk = 0;
+  for (const Emit &x : e) {
+    const unsigned char c = static_cast<unsigned char>((*x.text)[0]);
+    latin += c < 0x80 && std::isalpha(c);
+    cjk += c >= 0xE3 && *x.text != kYi;
+  }
+  const bool dash_yi = cjk == 0 && (latin >= 3 || e.size() == 1);  // or a box holding only the dash
   std::string text;
   float score = 0;
   pos.clear();
   for (const Emit &x : e) {
     pos.push_back({static_cast<uint32_t>(text.size()), steps > 0 ? std::clamp(x.at / steps, 0.f, 1.f) : 0.f});
-    text += *x.text;
+    text += dash_yi && *x.text == kYi ? kDash : *x.text;
     score += x.score;
   }
   return {std::move(text), e.empty() ? 0.f : score / static_cast<float>(e.size())};
@@ -56,6 +67,7 @@ bool RecBatcher::load(const std::string &plan, const std::string &dict) {
   engine_->probe_output_dims(d, seq, classes_);
   labels_.push_back("blank");
   if (!hp::core::recognition::load_label_dict(dict, labels_)) return false;
+  for (std::string &l : labels_) fold_typography(l);  // typography.h: curly quotes, dashes, ellipsis to ASCII
   if ((int)labels_.size() != classes_) throw std::runtime_error("rec dict/model class mismatch: " + std::to_string(labels_.size() - 2) + " dictionary entries (+ blank, space) vs " + std::to_string(classes_) + " model classes in " + plan + " (output rank " + std::to_string(engine_->get_output_dims().nbDims) + ")");
   const std::vector<uint8_t> mask = non_cjk_class_mask(labels_);
   d_non_cjk_ = hp::core::CudaPtr<uint8_t>(mask.size());

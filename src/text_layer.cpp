@@ -1,4 +1,5 @@
 #include "text_layer.h"
+#include "typography.h"
 
 #include <algorithm>
 #include <cmath>
@@ -992,7 +993,8 @@ PageText extract_page_text(void *doc, int page_index) {
       if (!brk && pending_space && gap > 2.2f * avg_w) brk = true;
       if (brk) {
         // Split by the size step alone: the new run keeps its host's band (liteparse script_geom).
-        const bool keep_band = size_break && !other;
+        // Not after a drop cap: text a quarter of its size is the paragraph, not a script on the cap.
+        const bool keep_band = size_break && !other && fs >= 0.45f * item_fs;
         const float h0 = cur.has_band ? cur.band_y0 : cur.box.y0, h1 = cur.has_band ? cur.band_y1 : cur.box.y1;
         flush();
         if (keep_band) next_band = true, next_y0 = h0, next_y1 = h1;
@@ -1013,7 +1015,14 @@ PageText extract_page_text(void *doc, int page_index) {
       cur.box.x1 = std::max(cur.box.x1, b.x1); cur.box.y1 = std::max(cur.box.y1, b.y1);
     }
     if (lig) { cur.text += lig; cur32 += decode_utf8(lig); }
-    else { u = fold_math_alnum(u); put_utf8(cur.text, u); cur32 += u; }
+    else if (u == 0x2026 && !keep_typography()) { cur.text += "..."; cur32 += U"..."; }
+    else {
+      u = fold_math_alnum(u);
+      if (!keep_typography())
+        if (const char a = ascii_punct(u)) u = static_cast<unsigned char>(a);
+      put_utf8(cur.text, u);
+      cur32 += u;
+    }
     cur.chars += 1;
     cur.unmapped += map_error && !rec;
     pt.recovered += rec != nullptr;

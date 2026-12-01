@@ -824,6 +824,28 @@ std::string page_markdown(const std::vector<Line> &lines, const std::vector<int>
     }
     blocks.push_back(std::move(blk)), cls.push_back(c);
   }
+  // A paragraph broken by a column (or page band) break with something else read in between: a text block that
+  // does not end a sentence, and a text block within the next three that starts in lower case at the top of the
+  // next column, with only short
+  // blocks (captions, pull quotes, furniture: at most 3 lines) between them. The continuation joins the paragraph;
+  // what was between follows it (olmOCR: "...technical, *LEFT: Curious little minds...* military health ...").
+  for (size_t k = 0; k < blocks.size(); ++k) {
+    if (cls[k] != 0 || ends_sentence(blocks[k].back())) continue;
+    for (size_t j = k + 1; j < blocks.size() && j <= k + 3; ++j) {
+      const std::string &t = lines[blocks[j].front()].text;
+      const size_t f = t.find_first_not_of(' ');
+      // ...and only across a column break: the continuation starts in a column to the right of the paragraph's
+      // last line and higher up the page (the top of the next column).
+      const auto &lk = lines[blocks[k].back()].box, &lj = lines[blocks[j].front()].box;
+      const bool next_column = lj[0] >= lk[2] - 0.05f * (lk[2] - lk[0]) && lj[1] < lk[1];
+      if (cls[j] == 0 && j > k + 1 && next_column && f != std::string::npos && t[f] >= 'a' && t[f] <= 'z') {
+        blocks[k].insert(blocks[k].end(), blocks[j].begin(), blocks[j].end());
+        blocks.erase(blocks.begin() + static_cast<long>(j)), cls.erase(cls.begin() + static_cast<long>(j));
+        break;
+      }
+      if (blocks[j].size() > 3) break;
+    }
+  }
   // A short text block of one or two lines that does not end a sentence and stands out as a heading does (wholly
   // bold, or its letters clearly taller than the page's body text) is a heading the models left as text.
   {

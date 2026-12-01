@@ -1,6 +1,7 @@
 #include "assemble.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <numeric>
 #include <regex>
@@ -163,12 +164,25 @@ std::vector<PageLine> merge_into_lines(const std::vector<PageLine> &in, const st
       const float gap = it.x0 - l.x1;
       const bool same_kind = (l.ocr && !l.inline_ocr) == (it.ocr && !it.inline_ocr);
       if (same_kind && h > 0 && ov >= 0.5f * h && gap > -0.5f * h && gap < 2.5f * h) {
-        if (gap > 0.12f * h) l.text += ' ';
+        // A one-letter drop cap starts the word beside it ("T" + "out est dit" -> "Tout est dit").
+        auto one_letter = [](const std::string &t) {
+          if (t.empty()) return false;
+          const unsigned char c = static_cast<unsigned char>(t[0]);
+          const size_t n = c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+          return t.size() == n && (c >= 0x80 || std::isalpha(c));
+        };
+        const bool cap = one_letter(l.text) && l.y1 - l.y0 > 2.5f * (it.y1 - it.y0);
+        if (gap > 0.12f * h && !cap) l.text += ' ';
         const auto off = static_cast<uint32_t>(l.text.size());
         l.text += it.text;
         for (const StyleRun &r : it.styles) l.styles.push_back({r.b + off, r.e + off, r.style});
-        l.x0 = std::min(l.x0, it.x0); l.y0 = std::min(l.y0, it.y0);
-        l.x1 = std::max(l.x1, it.x1); l.y1 = std::max(l.y1, it.y1);
+        // A drop cap (over 2.5x the height of the text beside it) widens the line but does not make it tall:
+        // a line as tall as the cap sorts below the paragraph lines the cap spans.
+        const float hl = l.y1 - l.y0, hi = it.y1 - it.y0;
+        if (hl > 2.5f * hi) l.y0 = it.y0, l.y1 = it.y1;
+        else if (hi <= 2.5f * hl) l.y0 = std::min(l.y0, it.y0), l.y1 = std::max(l.y1, it.y1);
+        l.x0 = std::min(l.x0, it.x0);
+        l.x1 = std::max(l.x1, it.x1);
         l.conf = std::min(l.conf, it.conf);
         continue;
       }
