@@ -71,7 +71,8 @@ class TextRecognizer {
 };
 
 // Throws std::runtime_error when the plan or dictionary cannot be loaded.
+// max_batch / max_w: the column-budget plan's profile limits (0: the default plan's).
 std::unique_ptr<TextRecognizer> load_text_recognizer(RecMode mode, const std::string &plan, const std::string &dict,
-                                                     cudaStream_t stream);
+                                                     cudaStream_t stream, int max_batch = 0, int max_w = 0);
 
 }  // namespace hp

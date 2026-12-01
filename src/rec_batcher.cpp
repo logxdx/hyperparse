@@ -61,7 +61,7 @@ bool RecBatcher::load(const std::string &plan, const std::string &dict) {
   d_non_cjk_ = hp::core::CudaPtr<uint8_t>(mask.size());
   CUDA_CHECK(cudaMemcpy(d_non_cjk_.get(), mask.data(), mask.size(), cudaMemcpyHostToDevice));
   // Largest single batch: the column budget, or one line at max width.
-  const size_t max_cols = std::max(kColumnBudget, kMaxW);
+  const size_t max_cols = std::max(kColumnBudget, max_w_);
   d_out_ = hp::core::CudaPtr<uint16_t>(max_cols / 8 * (size_t)classes_);  // FP16 logits
   return true;
 }
@@ -75,9 +75,9 @@ TextRecognizer::Texts RecBatcher::run(const hp::core::GpuImage &img, const std::
 
 namespace {
 
-// A line wider than kMaxW (after scaling to height kH) is recognised in pieces of at most
+// A line wider than max_w_ (after scaling to height kH) is recognised in pieces of at most
 // kPieceW columns that overlap by kPieceOverlap (about two glyph heights), and stitched by
-// position (collect). Squeezing it to kMaxW instead blurs small print on wide pages.
+// position (collect). Squeezing it to max_w_ instead blurs small print on wide pages.
 constexpr int kPieceW = 1984, kPieceOverlap = 96;
 
 hp::core::Box lerp_quad(const std::array<std::array<float, 2>, 4> &q, float a, float b) {
@@ -112,7 +112,7 @@ void RecBatcher::enqueue(const hp::core::GpuImage &img, std::span<const RecGroup
     for (int i = 0; i < (int)boxes.size(); ++i) {
       const auto ct = hp::core::compute_crop_transform(boxes[i], kH, 1 << 20);  // natural width
       const int wn = std::max(ct.crop_width, hp::core::recognition::kMinRecWidth);
-      if (wn <= kMaxW) {
+      if (wn <= max_w_) {
         items.push_back({boxes[i], {n_out_ + i, 0, 1, 0.f, 1.f, wn}, std::max(48, (wn + 31) / 32 * 32)});
         continue;
       }
@@ -128,7 +128,7 @@ void RecBatcher::enqueue(const hp::core::GpuImage &img, std::span<const RecGroup
       for (int k = 0; k < n; ++k) {
         const float a = k * step, b = k + 1 == n ? 1.f : std::min(1.f, a + span);
         const hp::core::Box pb = lerp_quad(q, a, b);
-        const int pw = std::max(hp::core::compute_crop_transform(pb, kH, kMaxW).crop_width, 48);
+        const int pw = std::max(hp::core::compute_crop_transform(pb, kH, max_w_).crop_width, 48);
         items.push_back({pb, {n_out_ + i, k, n, a, b, pw}, std::max(48, (pw + 31) / 32 * 32)});
       }
     }
@@ -141,11 +141,11 @@ void RecBatcher::enqueue(const hp::core::GpuImage &img, std::span<const RecGroup
       piece_.push_back(items[order[i]].piece);
       slot_box.push_back(items[order[i]].box);
     }
-    // Pieces ascend in width: pack them under the column budget (<= kMaxBatch lines,
-    // lines x widest <= kColumnBudget; a single piece may be up to kMaxW wide).
+    // Pieces ascend in width: pack them under the column budget (<= max_batch_ lines,
+    // lines x widest <= kColumnBudget; a single piece may be up to max_w_ wide).
     for (int beg = 0; beg < n;) {
       int end = beg, W = 0;
-      while (end < n && end - beg < kMaxBatch) {
+      while (end < n && end - beg < max_batch_) {
         const int nw = std::max(W, items[order[end]].w);
         if (end > beg && (end - beg + 1) * nw > kColumnBudget) break;
         W = nw;

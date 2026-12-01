@@ -81,10 +81,9 @@ ModelSet::ModelSet(const ModelConfig &cfg) : cfg_(cfg) {
         throw std::runtime_error("det load failed: " + d + "/" + det_plan(cfg_.fine_tier));
     }
     if (!cfg_.fine_tier.empty() && cfg_.fine_tier != cfg_.rec_tier)
-      fine_rec_ = load_text_recognizer(cfg_.rec,
-                                       d + "/" + (cfg_.rec == RecMode::kWidthBucket ? rec_probs_plan(cfg_.fine_tier)
-                                                                                    : rec_logits_plan(cfg_.fine_tier)),
-                                       d + "/" + rec_keys(cfg_.fine_tier), ocr_stream_);
+      fine_rec_ = load_text_recognizer(RecMode::kColumnBudget, d + "/" + rec_small_print_plan(cfg_.fine_tier),
+                                       d + "/" + rec_keys(cfg_.fine_tier), ocr_stream_, kSmallPrintBatch,
+                                       kSmallPrintWidth);
     load_times_.rec_ms = ms_since(t);
     mark(load_times_.rec_mib);
     // Page orientation: optional (doc_ori.plan exists only when the models dir carries doc_ori.onnx).

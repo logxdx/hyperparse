@@ -375,6 +375,11 @@ std::vector<PlanSpec> make_specs() {
     rec.variant = "logits";
     rec.logits_output = true;
     s.push_back(rec);
+    PlanSpec sp = rec;
+    sp.plan = rec_small_print_plan(t);
+    sp.small_print = true;
+    sp.profiles = {{{"x", {1, 3, 48, 48}, {kSmallPrintBatch, 3, 48, 320}, {kSmallPrintBatch, 3, 48, kSmallPrintWidth}}}};
+    s.push_back(sp);
     // Width-bucket rec (--rec bucket): softmax output, profile 0 dynamic, then one fixed profile per
     // graph shape below, in order.
     rec.plan = rec_probs_plan(t);

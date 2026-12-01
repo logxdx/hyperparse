@@ -26,6 +26,8 @@ constexpr ModelMiB kModelMiB{};
 // FP16 plans.
 double det_mib(const std::string &tier) { return tier == "medium" ? 534 : tier == "small" ? 312 : 196; }
 double rec_mib(const std::string &tier) { return tier == "medium" ? 1230 : tier == "small" ? 1042 : 338; }
+// The small-print recognizer plan (profile up to kSmallPrintBatch x kSmallPrintWidth): measured below.
+double rec_sp_mib(const std::string &tier) { return tier == "medium" ? 400 : tier == "small" ? 300 : 120; }
 
 }  // namespace
 
@@ -54,7 +56,7 @@ double estimate_mib(const ModelConfig &c) {
   const ModelMiB &m = kModelMiB;
   double mib = m.base + m.layout;
   if (c.ocr) mib += det_mib(c.det_tier) + rec_mib(c.rec_tier) +
-                    (!c.fine_tier.empty() && c.fine_tier != c.rec_tier ? rec_mib(c.fine_tier) : 0) +
+                    (!c.fine_tier.empty() && c.fine_tier != c.rec_tier ? rec_sp_mib(c.fine_tier) : 0) +
                     (!c.fine_tier.empty() && c.fine_tier != c.det_tier ? det_mib(c.fine_tier) : 0) + (c.orient ? m.orient : 0);
   if (c.formula) mib += m.formula;
   if (c.tables) mib += m.tables;
@@ -73,8 +75,9 @@ GpuMemoryPlan plan_gpu_memory(ModelConfig &cfg, GpuMemoryMode mode) {
 
   if (mode == GpuMemoryMode::kAuto) {
     // The small-print tier goes first: it only reads pages of small print, which the base tier also reads. It
-    // stays only with 1 GiB to spare: on a 6 GB laptop GPU it fit the estimate (5.1 of 5.7 GiB free) and the
-    // server then ran out of memory under OmniParseBench's load (eight documents in flight, large page images).
+    // stays only with 1 GiB to spare: with the full-size medium recognizer (1.2 GiB) it fit the estimate on a 6 GB
+    // laptop GPU and the server then ran out of memory under OmniParseBench's load; with the small-print plan
+    // (+0.75 GiB with its detector) it loads there and OmniParseBench runs clean.
     if (estimate_mib(cfg) + 1024 > g.free_mib && !cfg.fine_tier.empty()) {
       cfg.fine_tier.clear();
       plan.left_out.emplace_back("small-print OCR");

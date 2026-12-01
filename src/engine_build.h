@@ -27,6 +27,7 @@ struct PlanSpec {
   double workspace_gb = 2.0;
   std::string ocr_tier = {};  // PP-OCRv6 tier of a det / rec plan ("tiny", "small", "medium"); "" = not tiered
   bool ocr_rec = false;       // a recognizer plan (follows the rec tier), else a detector plan
+  bool small_print = false;   // the small-print recognizer plan (follows ModelConfig::fine_tier only)
   std::string variant = {};  // precision variant ("fp16", "int8") for models that have several; "" = the only one
   // Built and loaded only when its ONNX is in the models dir (a model the HF repo may not carry yet).
   bool optional = false;
@@ -69,6 +70,10 @@ inline std::string rec_onnx(const std::string &t) { return "rec_" + t + "_fp16.o
 inline std::string det_plan(const std::string &t) { return "det_" + t + "_fp16.plan"; }
 inline std::string rec_logits_plan(const std::string &t) { return "rec_" + t + "_logits_fp16.plan"; }
 inline std::string rec_probs_plan(const std::string &t) { return "rec_" + t + "_fp16.plan"; }
+// The small-print recognizer (ModelConfig::fine_tier): the logits plan with a smaller profile, up to
+// kSmallPrintBatch x kSmallPrintWidth, so its activation arena is an eighth of the default plan's.
+inline constexpr int kSmallPrintBatch = 8, kSmallPrintWidth = 2048;
+inline std::string rec_small_print_plan(const std::string &t) { return "rec_" + t + "_logits_sp_fp16.plan"; }
 inline std::string rec_keys(const std::string &t) { return t == "tiny" ? "keys_tiny.txt" : "keys_small.txt"; }
 // D-FINE layout, built with an all-FP16 backbone (PlanSpec::fp16_scopes).
 inline constexpr const char *kLayoutPlan = "dfine_960_fp16bb.plan";

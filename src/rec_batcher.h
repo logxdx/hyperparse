@@ -36,6 +36,8 @@ class RecBatcher final : public TextRecognizer {
   static constexpr int kH = 48, kMaxBatch = 32, kColumnBudget = 8192, kMaxW = 4000;
 
   bool load(const std::string &plan, const std::string &dict);
+  // Batch limits of the plan's profile (the small-print plan is built smaller, engine_build.h); before load().
+  void set_limits(int max_batch, int max_w) { max_batch_ = max_batch, max_w_ = max_w; }
   [[nodiscard]] Texts run(const hp::core::GpuImage &img, const std::vector<hp::core::Box> &boxes, cudaStream_t stream,
                           bool no_cjk) override;
   // Crops, every batch, argmax and the D2H of the class ids are queued; the CTC
@@ -75,6 +77,7 @@ class RecBatcher final : public TextRecognizer {
   };
   std::vector<Piece> piece_;  // packed piece -> its output line
   int n_out_ = 0;
+  int max_batch_ = kMaxBatch, max_w_ = kMaxW;
   Positions pos_;  // of the last collect()
   CudaEvent done_;
 };
