@@ -16,7 +16,7 @@ namespace hp {
 
 std::string styled_markdown(const PageLine &line);
 
-// Joins emphasis that a line break split: "~~a~~ ~~b~~" -> "~~a b~~" (also **, ***, <u>), as
+// Joins emphasis that a line break split: "~~a~~ ~~b~~" -> "~~a b~~" (also *, **, ***, <u>, <mark>), as
 // liteparse's append_inline_continuation does when it joins a paragraph's lines.
 void merge_adjacent_emphasis(std::string &md);
 

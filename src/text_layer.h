@@ -21,10 +21,11 @@ struct RectF {
 };
 
 // Inline style of a text item (liteparse SpanStyle; rendered by style_md.h).
-enum StyleBit : uint8_t {
+enum StyleBit : uint16_t {
   kStyleBold = 1, kStyleItalic = 2, kStyleMono = 4, kStyleStrike = 8, kStyleUnderline = 16,
   kStyleSup = 32, kStyleSub = 64,
   kStyleMath = 128,  // the item is a TeX math span ("$...$", tex_math): never wrapped in emphasis
+  kStyleMark = 256,  // highlighted (a highlight annotation or a light coloured fill behind the text)
 };
 
 struct TextItem {
@@ -34,7 +35,7 @@ struct TextItem {
   int chars = 0, unmapped = 0;
   bool unusable = false;  // liteparse is_unusable_native: unicode-map-error majority or vowel ratio < 10%
   bool dropped = false;   // set by route_page (garbled font / unusable / replaced page)
-  uint8_t style = 0;      // StyleBit set
+  uint16_t style = 0;     // StyleBit set
   // A run split off its host by a size step alone (script split): the host's vertical band, which
   // the item's box takes once styles are assigned, so line building keeps it on its line.
   // Text-layer internal, not serialised.

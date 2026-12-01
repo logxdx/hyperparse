@@ -471,8 +471,7 @@ std::string table_html(const std::vector<Box> &boxes, const std::vector<std::str
 
 // _block_part: one block's markdown appended to parts (nothing for dropped furniture).
 void block_part(std::vector<std::string> &parts, const std::vector<int> &blk, const std::vector<Line> &lines,
-                const Heads &h, bool keep_furniture, const std::vector<std::string> *md) {
-  const int cls = block_class(h, blk);
+                int cls, bool keep_furniture, const std::vector<std::string> *md) {
   if ((cls == kHeader || cls == kFooter) && !keep_furniture) return;
   // Styled Markdown per line when given (style_md.h); section headings keep plain text (a
   // uniformly bold heading line is not re-emphasised), and table cells always do.
@@ -771,8 +770,62 @@ std::vector<std::vector<int>> split_blocks(const std::vector<int> &order, const 
 // A block whose lines are all one formula ($...$) becomes display math, one $$...$$ per line.
 std::string page_markdown(const std::vector<Line> &lines, const std::vector<int> &order, const Heads &h,
                           bool keep_furniture, const std::vector<std::string> *md) {
+  // Blocks and their classes, then three repairs on neighbours in reading order:
+  //  - a heading wrapped onto a second line that came out as a second Section-Header block (similar height,
+  //    no more than a small line gap, overlapping horizontally) joins the first: one "## " heading;
+  //  - a Section-Header block that continues a text line which does not end a sentence, with no paragraph gap
+  //    before it, is part of that paragraph, not a heading in the middle of a sentence;
+  //  - a text block whose first lines are wholly bold and whose rest is not (a run-in title over its body) is
+  //    split after the bold lines, so the title is its own paragraph.
+  auto height = [&](int i) { return std::max(lines[i].box[3] - lines[i].box[1], 1e-3f); };
+  auto x_overlap = [&](int a, int b) {
+    return std::min(lines[a].box[2], lines[b].box[2]) - std::max(lines[a].box[0], lines[b].box[0]) > 0;
+  };
+  auto ends_sentence = [&](int i) {
+    const std::u32string s = py::utf32(lines[i].text);
+    const std::u32string_view t = py::strip(s);
+    return !t.empty() && std::u32string_view(U".!?:;。！？：；．\"\u201d)]").find(t.back()) != std::u32string_view::npos;
+  };
+  auto wholly_bold = [&](int i) {
+    if (!md) return false;
+    std::string_view s = (*md)[static_cast<size_t>(i)];
+    while (!s.empty() && s.front() == ' ') s.remove_prefix(1);
+    while (!s.empty() && s.back() == ' ') s.remove_suffix(1);
+    return s.size() > 4 && s.substr(0, 2) == "**" && s.substr(s.size() - 2) == "**" &&
+           s.find("**", 2) == s.size() - 2 - (s.substr(s.size() - 3) == "***" ? 1 : 0);
+  };
+  std::vector<std::vector<int>> blocks;
+  std::vector<int> cls;
+  for (auto &blk : split_blocks(order, h)) {
+    const int c = block_class(h, blk);
+    if (!blocks.empty()) {
+      const int a = blocks.back().back(), b = blk.front();
+      const float hmin = std::min(height(a), height(b)), hmax = std::max(height(a), height(b));
+      const float gap = lines[b].box[1] - lines[a].box[3];
+      const bool near = gap > -0.5f * hmin && gap < 0.6f * hmin && x_overlap(a, b);
+      const int ca = cls.back();
+      if (c == kSection && ca == kSection && near && hmax < 1.3f * hmin) {
+        blocks.back().insert(blocks.back().end(), blk.begin(), blk.end());
+        continue;
+      }
+      if (c == kSection && ca == 0 && near && gap < 0.4f * hmin && !ends_sentence(a)) {
+        blocks.back().insert(blocks.back().end(), blk.begin(), blk.end());
+        continue;
+      }
+    }
+    if (c == 0 && md && blk.size() >= 2 && wholly_bold(blk.front())) {
+      size_t k = 0;
+      while (k < blk.size() && wholly_bold(blk[k])) ++k;
+      if (k < blk.size()) {
+        blocks.emplace_back(blk.begin(), blk.begin() + static_cast<long>(k)), cls.push_back(0);
+        blocks.emplace_back(blk.begin() + static_cast<long>(k), blk.end()), cls.push_back(0);
+        continue;
+      }
+    }
+    blocks.push_back(std::move(blk)), cls.push_back(c);
+  }
   std::vector<std::string> parts;
-  for (const auto &blk : split_blocks(order, h)) block_part(parts, blk, lines, h, keep_furniture, md);
+  for (size_t k = 0; k < blocks.size(); ++k) block_part(parts, blocks[k], lines, cls[k], keep_furniture, md);
   std::string out;
   for (const auto &p : parts) {
     if (p.empty()) continue;

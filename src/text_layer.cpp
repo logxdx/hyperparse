@@ -12,6 +12,7 @@
 #include <string_view>
 #include <unordered_map>
 
+#include <fpdf_annot.h>
 #include <fpdf_edit.h>
 #include <fpdf_text.h>
 #include <fpdfview.h>
@@ -326,6 +327,104 @@ std::vector<HSeg> collect_hsegs(FPDF_PAGE page, const Viewport &vp) {
   return out;
 }
 
+// Spacing accents (˜ ˆ ´ ¨ ¸ ˚ ˇ ˘ ¯ ˙ ˝ ˛ `) that some PDFs draw as their own glyph over a letter: composed with
+// it ("a" + "˜" -> "ã"). The extraction loop only composes when the accent sits over the letter.
+// (base, spacing accent, precomposed): 233 entries, generated from Python unicodedata NFC
+constexpr char32_t kAccentCompose[][3] = {
+    {0x0041, 0x02DC, 0x00C3}, {0x0061, 0x02DC, 0x00E3}, {0x0045, 0x02DC, 0x1EBC}, {0x0065, 0x02DC, 0x1EBD}, {0x0049, 0x02DC, 0x0128}, {0x0069, 0x02DC, 0x0129},
+    {0x004F, 0x02DC, 0x00D5}, {0x006F, 0x02DC, 0x00F5}, {0x0055, 0x02DC, 0x0168}, {0x0075, 0x02DC, 0x0169}, {0x0059, 0x02DC, 0x1EF8}, {0x0079, 0x02DC, 0x1EF9},
+    {0x004E, 0x02DC, 0x00D1}, {0x006E, 0x02DC, 0x00F1}, {0x0041, 0x02C6, 0x00C2}, {0x0061, 0x02C6, 0x00E2}, {0x0045, 0x02C6, 0x00CA}, {0x0065, 0x02C6, 0x00EA},
+    {0x0049, 0x02C6, 0x00CE}, {0x0069, 0x02C6, 0x00EE}, {0x004F, 0x02C6, 0x00D4}, {0x006F, 0x02C6, 0x00F4}, {0x0055, 0x02C6, 0x00DB}, {0x0075, 0x02C6, 0x00FB},
+    {0x0059, 0x02C6, 0x0176}, {0x0079, 0x02C6, 0x0177}, {0x0043, 0x02C6, 0x0108}, {0x0063, 0x02C6, 0x0109}, {0x0053, 0x02C6, 0x015C}, {0x0073, 0x02C6, 0x015D},
+    {0x005A, 0x02C6, 0x1E90}, {0x007A, 0x02C6, 0x1E91}, {0x0047, 0x02C6, 0x011C}, {0x0067, 0x02C6, 0x011D}, {0x0048, 0x02C6, 0x0124}, {0x0068, 0x02C6, 0x0125},
+    {0x004A, 0x02C6, 0x0134}, {0x006A, 0x02C6, 0x0135}, {0x0057, 0x02C6, 0x0174}, {0x0077, 0x02C6, 0x0175}, {0x0041, 0x00B4, 0x00C1}, {0x0061, 0x00B4, 0x00E1},
+    {0x0045, 0x00B4, 0x00C9}, {0x0065, 0x00B4, 0x00E9}, {0x0049, 0x00B4, 0x00CD}, {0x0069, 0x00B4, 0x00ED}, {0x004F, 0x00B4, 0x00D3}, {0x006F, 0x00B4, 0x00F3},
+    {0x0055, 0x00B4, 0x00DA}, {0x0075, 0x00B4, 0x00FA}, {0x0059, 0x00B4, 0x00DD}, {0x0079, 0x00B4, 0x00FD}, {0x0043, 0x00B4, 0x0106}, {0x0063, 0x00B4, 0x0107},
+    {0x004E, 0x00B4, 0x0143}, {0x006E, 0x00B4, 0x0144}, {0x0053, 0x00B4, 0x015A}, {0x0073, 0x00B4, 0x015B}, {0x005A, 0x00B4, 0x0179}, {0x007A, 0x00B4, 0x017A},
+    {0x0047, 0x00B4, 0x01F4}, {0x0067, 0x00B4, 0x01F5}, {0x0052, 0x00B4, 0x0154}, {0x0072, 0x00B4, 0x0155}, {0x004C, 0x00B4, 0x0139}, {0x006C, 0x00B4, 0x013A},
+    {0x004B, 0x00B4, 0x1E30}, {0x006B, 0x00B4, 0x1E31}, {0x0057, 0x00B4, 0x1E82}, {0x0077, 0x00B4, 0x1E83}, {0x0041, 0x00A8, 0x00C4}, {0x0061, 0x00A8, 0x00E4},
+    {0x0045, 0x00A8, 0x00CB}, {0x0065, 0x00A8, 0x00EB}, {0x0049, 0x00A8, 0x00CF}, {0x0069, 0x00A8, 0x00EF}, {0x004F, 0x00A8, 0x00D6}, {0x006F, 0x00A8, 0x00F6},
+    {0x0055, 0x00A8, 0x00DC}, {0x0075, 0x00A8, 0x00FC}, {0x0059, 0x00A8, 0x0178}, {0x0079, 0x00A8, 0x00FF}, {0x0074, 0x00A8, 0x1E97}, {0x0048, 0x00A8, 0x1E26},
+    {0x0068, 0x00A8, 0x1E27}, {0x0057, 0x00A8, 0x1E84}, {0x0077, 0x00A8, 0x1E85}, {0x0045, 0x00B8, 0x0228}, {0x0065, 0x00B8, 0x0229}, {0x0043, 0x00B8, 0x00C7},
+    {0x0063, 0x00B8, 0x00E7}, {0x004E, 0x00B8, 0x0145}, {0x006E, 0x00B8, 0x0146}, {0x0053, 0x00B8, 0x015E}, {0x0073, 0x00B8, 0x015F}, {0x0047, 0x00B8, 0x0122},
+    {0x0067, 0x00B8, 0x0123}, {0x0052, 0x00B8, 0x0156}, {0x0072, 0x00B8, 0x0157}, {0x004C, 0x00B8, 0x013B}, {0x006C, 0x00B8, 0x013C}, {0x0054, 0x00B8, 0x0162},
+    {0x0074, 0x00B8, 0x0163}, {0x0044, 0x00B8, 0x1E10}, {0x0064, 0x00B8, 0x1E11}, {0x004B, 0x00B8, 0x0136}, {0x006B, 0x00B8, 0x0137}, {0x0048, 0x00B8, 0x1E28},
+    {0x0068, 0x00B8, 0x1E29}, {0x0041, 0x02DA, 0x00C5}, {0x0061, 0x02DA, 0x00E5}, {0x0055, 0x02DA, 0x016E}, {0x0075, 0x02DA, 0x016F}, {0x0079, 0x02DA, 0x1E99},
+    {0x0077, 0x02DA, 0x1E98}, {0x0041, 0x02C7, 0x01CD}, {0x0061, 0x02C7, 0x01CE}, {0x0045, 0x02C7, 0x011A}, {0x0065, 0x02C7, 0x011B}, {0x0049, 0x02C7, 0x01CF},
+    {0x0069, 0x02C7, 0x01D0}, {0x004F, 0x02C7, 0x01D1}, {0x006F, 0x02C7, 0x01D2}, {0x0055, 0x02C7, 0x01D3}, {0x0075, 0x02C7, 0x01D4}, {0x0043, 0x02C7, 0x010C},
+    {0x0063, 0x02C7, 0x010D}, {0x004E, 0x02C7, 0x0147}, {0x006E, 0x02C7, 0x0148}, {0x0053, 0x02C7, 0x0160}, {0x0073, 0x02C7, 0x0161}, {0x005A, 0x02C7, 0x017D},
+    {0x007A, 0x02C7, 0x017E}, {0x0047, 0x02C7, 0x01E6}, {0x0067, 0x02C7, 0x01E7}, {0x0052, 0x02C7, 0x0158}, {0x0072, 0x02C7, 0x0159}, {0x004C, 0x02C7, 0x013D},
+    {0x006C, 0x02C7, 0x013E}, {0x0054, 0x02C7, 0x0164}, {0x0074, 0x02C7, 0x0165}, {0x0044, 0x02C7, 0x010E}, {0x0064, 0x02C7, 0x010F}, {0x004B, 0x02C7, 0x01E8},
+    {0x006B, 0x02C7, 0x01E9}, {0x0048, 0x02C7, 0x021E}, {0x0068, 0x02C7, 0x021F}, {0x006A, 0x02C7, 0x01F0}, {0x0041, 0x02D8, 0x0102}, {0x0061, 0x02D8, 0x0103},
+    {0x0045, 0x02D8, 0x0114}, {0x0065, 0x02D8, 0x0115}, {0x0049, 0x02D8, 0x012C}, {0x0069, 0x02D8, 0x012D}, {0x004F, 0x02D8, 0x014E}, {0x006F, 0x02D8, 0x014F},
+    {0x0055, 0x02D8, 0x016C}, {0x0075, 0x02D8, 0x016D}, {0x0047, 0x02D8, 0x011E}, {0x0067, 0x02D8, 0x011F}, {0x0041, 0x00AF, 0x0100}, {0x0061, 0x00AF, 0x0101},
+    {0x0045, 0x00AF, 0x0112}, {0x0065, 0x00AF, 0x0113}, {0x0049, 0x00AF, 0x012A}, {0x0069, 0x00AF, 0x012B}, {0x004F, 0x00AF, 0x014C}, {0x006F, 0x00AF, 0x014D},
+    {0x0055, 0x00AF, 0x016A}, {0x0075, 0x00AF, 0x016B}, {0x0059, 0x00AF, 0x0232}, {0x0079, 0x00AF, 0x0233}, {0x0047, 0x00AF, 0x1E20}, {0x0067, 0x00AF, 0x1E21},
+    {0x0041, 0x02D9, 0x0226}, {0x0061, 0x02D9, 0x0227}, {0x0045, 0x02D9, 0x0116}, {0x0065, 0x02D9, 0x0117}, {0x0049, 0x02D9, 0x0130}, {0x004F, 0x02D9, 0x022E},
+    {0x006F, 0x02D9, 0x022F}, {0x0059, 0x02D9, 0x1E8E}, {0x0079, 0x02D9, 0x1E8F}, {0x0043, 0x02D9, 0x010A}, {0x0063, 0x02D9, 0x010B}, {0x004E, 0x02D9, 0x1E44},
+    {0x006E, 0x02D9, 0x1E45}, {0x0053, 0x02D9, 0x1E60}, {0x0073, 0x02D9, 0x1E61}, {0x005A, 0x02D9, 0x017B}, {0x007A, 0x02D9, 0x017C}, {0x0047, 0x02D9, 0x0120},
+    {0x0067, 0x02D9, 0x0121}, {0x0052, 0x02D9, 0x1E58}, {0x0072, 0x02D9, 0x1E59}, {0x0054, 0x02D9, 0x1E6A}, {0x0074, 0x02D9, 0x1E6B}, {0x0044, 0x02D9, 0x1E0A},
+    {0x0064, 0x02D9, 0x1E0B}, {0x0048, 0x02D9, 0x1E22}, {0x0068, 0x02D9, 0x1E23}, {0x0057, 0x02D9, 0x1E86}, {0x0077, 0x02D9, 0x1E87}, {0x004F, 0x02DD, 0x0150},
+    {0x006F, 0x02DD, 0x0151}, {0x0055, 0x02DD, 0x0170}, {0x0075, 0x02DD, 0x0171}, {0x0041, 0x02DB, 0x0104}, {0x0061, 0x02DB, 0x0105}, {0x0045, 0x02DB, 0x0118},
+    {0x0065, 0x02DB, 0x0119}, {0x0049, 0x02DB, 0x012E}, {0x0069, 0x02DB, 0x012F}, {0x004F, 0x02DB, 0x01EA}, {0x006F, 0x02DB, 0x01EB}, {0x0055, 0x02DB, 0x0172},
+    {0x0075, 0x02DB, 0x0173}, {0x0041, 0x0060, 0x00C0}, {0x0061, 0x0060, 0x00E0}, {0x0045, 0x0060, 0x00C8}, {0x0065, 0x0060, 0x00E8}, {0x0049, 0x0060, 0x00CC},
+    {0x0069, 0x0060, 0x00EC}, {0x004F, 0x0060, 0x00D2}, {0x006F, 0x0060, 0x00F2}, {0x0055, 0x0060, 0x00D9}, {0x0075, 0x0060, 0x00F9}, {0x0059, 0x0060, 0x1EF2},
+    {0x0079, 0x0060, 0x1EF3}, {0x004E, 0x0060, 0x01F8}, {0x006E, 0x0060, 0x01F9}, {0x0057, 0x0060, 0x1E80}, {0x0077, 0x0060, 0x1E81},
+};
+
+bool spacing_accent(char32_t c) {
+  switch (c) {
+    case 0x02DC: case 0x02C6: case 0x00B4: case 0x00A8: case 0x00B8: case 0x02DA: case 0x02C7:
+    case 0x02D8: case 0x00AF: case 0x02D9: case 0x02DD: case 0x02DB: case 0x0060: return true;
+    default: return false;
+  }
+}
+char32_t compose_accent(char32_t base, char32_t accent) {
+  if (!spacing_accent(accent)) return 0;
+  for (const auto &e : kAccentCompose)
+    if (e[0] == base && e[1] == accent) return e[2];
+  return 0;
+}
+
+// Highlights (viewport pt): the quads of Highlight annotations, and filled paths in a light, saturated colour (a
+// highlighter's yellow / green / pink / cyan, not white, grey or a dark fill) at most a few lines tall.
+std::vector<RectF> collect_highlights(FPDF_PAGE page, const Viewport &vp) {
+  std::vector<RectF> out;
+  const int na = FPDFPage_GetAnnotCount(page);
+  for (int i = 0; i < na; ++i) {
+    FPDF_ANNOTATION a = FPDFPage_GetAnnot(page, i);
+    if (!a) continue;
+    if (FPDFAnnot_GetSubtype(a) == FPDF_ANNOT_HIGHLIGHT) {
+      const size_t nq = FPDFAnnot_CountAttachmentPoints(a);
+      for (size_t k = 0; k < nq; ++k) {
+        FS_QUADPOINTSF q;
+        if (!FPDFAnnot_GetAttachmentPoints(a, k, &q)) continue;
+        const float l = std::min({q.x1, q.x2, q.x3, q.x4}), r = std::max({q.x1, q.x2, q.x3, q.x4});
+        const float b = std::min({q.y1, q.y2, q.y3, q.y4}), t = std::max({q.y1, q.y2, q.y3, q.y4});
+        out.push_back(vp.rect(l, b, r, t));
+      }
+    }
+    FPDFPage_CloseAnnot(a);
+  }
+  const int n = FPDFPage_CountObjects(page);
+  for (int i = 0; i < n; ++i) {
+    FPDF_PAGEOBJECT o = FPDFPage_GetObject(page, i);
+    if (FPDFPageObj_GetType(o) != FPDF_PAGEOBJ_PATH) continue;
+    int fill = 0;
+    FPDF_BOOL stroke = 0;
+    unsigned r = 0, g = 0, b = 0, alpha = 0;
+    if (!FPDFPath_GetDrawMode(o, &fill, &stroke) || fill == FPDF_FILLMODE_NONE) continue;
+    if (!FPDFPageObj_GetFillColor(o, &r, &g, &b, &alpha) || alpha < 32) continue;
+    const unsigned hi = std::max({r, g, b}), lo = std::min({r, g, b});
+    if (hi < 180 || hi - lo < 60 || lo > 235) continue;
+    float l, bo, rt, t;
+    if (!FPDFPageObj_GetBounds(o, &l, &bo, &rt, &t)) continue;
+    const RectF v = vp.rect(l, bo, rt, t);
+    if (v.h() >= 3.f && v.h() <= 60.f && v.w() >= v.h()) out.push_back(v);
+  }
+  return out;
+}
+
 // Bit set in a font's flags (above the PDF's 19 defined ones) once its glyphs measured proportional.
 constexpr int kMeasuredProportional = 1 << 30;
 void font_proportional_mark(int &flags) { flags = (flags & ~1) | kMeasuredProportional; }
@@ -343,7 +442,7 @@ size_t trimmed_chars(const std::string &s) {
 }
 
 void assign_styles(PageText &pt, const std::vector<int> &flags, const std::vector<int> &weight,
-                   const std::vector<HSeg> &segs) {
+                   const std::vector<HSeg> &segs, const std::vector<RectF> &marks) {
   constexpr int kFixedPitch = 1, kItalicFlag = 64, kForceBold = 262144;  // PDF font descriptor flags
   for (TextItem &it : pt.items) {
     if (it.font < 0 || it.font >= (int)flags.size()) continue;
@@ -397,6 +496,18 @@ void assign_styles(PageText &pt, const std::vector<int> &flags, const std::vecto
       const RectF &b = pt.items[i].box;
       if (std::max(0.f, std::min(b.x1, s.x1) - std::max(b.x0, s.x0)) >= 0.5f * b.w()) pt.items[i].style |= kStyleUnderline;
     }
+  }
+  // Highlight: at least 60% of the item under a highlight no taller than 1.8 lines of it.
+  for (TextItem &it : pt.items) {
+    const RectF &b = it.box;
+    if ((it.style & kStyleMath) || b.w() <= 0 || b.h() <= 0) continue;
+    float cov = 0;
+    for (const RectF &m : marks) {
+      if (m.h() > 1.8f * b.h()) continue;
+      const float ix = std::min(b.x1, m.x1) - std::max(b.x0, m.x0), iy = std::min(b.y1, m.y1) - std::max(b.y0, m.y0);
+      if (ix > 0 && iy > 0) cov += ix * iy;
+    }
+    if (cov >= 0.6f * b.w() * b.h()) it.style |= kStyleMark;
   }
   // Superscript / subscript: a short item (<= 6 chars) set clearly smaller than a body item it
   // hugs on the same line (gap <= half the body height), raised above or dropped below that
@@ -588,6 +699,32 @@ PageText extract_page_text(void *doc, int page_index) {
     next_band = false;
   };
 
+  // Decorations, collected first so an item ends where a strike / underline / highlight starts or stops (a line
+  // under or through only part of a run otherwise marks all of it or none). Slanted glyphs (a sheared text matrix:
+  // synthetic italic of a regular font) are italic.
+  std::vector<HSeg> segs = collect_hsegs(page, vp);
+  const std::vector<RectF> marks = collect_highlights(page, vp);
+  std::sort(segs.begin(), segs.end(), [](const HSeg &a, const HSeg &b) { return a.y < b.y; });
+  auto deco = [&](const RectF &b) {
+    int d = 0;
+    const float h = b.h(), w = std::max(b.w(), 0.1f);
+    const float y_lo = b.y0 + 0.20f * h, y_hi = b.y1 + std::max(0.25f * h, 2.f);
+    auto it = std::lower_bound(segs.begin(), segs.end(), y_lo, [](const HSeg &s, float y) { return s.y < y; });
+    for (; it != segs.end() && it->y <= y_hi; ++it) {
+      const float ov = std::min(b.x1, it->x1) - std::max(b.x0, it->x0);
+      if (ov < 0.5f * w) continue;
+      if (it->y <= b.y0 + 0.65f * h) d |= 1;
+      else if (it->y >= b.y0 + 0.80f * h && it->x1 - it->x0 > 4.f * std::max(it->h, 0.1f)) d |= 2;
+    }
+    for (const RectF &m : marks) {
+      const float ox = std::min(b.x1, m.x1) - std::max(b.x0, m.x0), oy = std::min(b.y1, m.y1) - std::max(b.y0, m.y0);
+      if (ox >= 0.5f * w && oy >= 0.5f * h && m.h() <= 1.8f * h) { d |= 4; break; }
+    }
+    return d;
+  };
+  int cur_deco = 0;
+  bool cur_slant = false;
+
   bool dir_have = false;
   float dir_cx = 0, dir_cy = 0, dir_sz = 0;
   for (int i = 0; i < n; ++i) {
@@ -648,6 +785,33 @@ PageText extract_page_text(void *doc, int page_index) {
     l = lr.left; r = lr.right; bo = lr.bottom; t = lr.top;
     const RectF b = vp.rect(l, bo, r, t);
     if (b.h() < 0.5f) continue;
+    // A spacing accent drawn over the letter before it, or a letter drawn under the accent before it: one
+    // precomposed letter (the accent's centre within the letter's box, so an apostrophe after it stays).
+    if (!lig && !cur32.empty()) {
+      auto within = [](const RectF &letter, const RectF &acc) {
+        const float cx = 0.5f * (acc.x0 + acc.x1);
+        return cx >= letter.x0 && cx <= letter.x1;
+      };
+      auto replace_last = [&](char32_t c) {
+        while (!cur.text.empty() && (static_cast<unsigned char>(cur.text.back()) & 0xC0) == 0x80) cur.text.pop_back();
+        if (!cur.text.empty()) cur.text.pop_back();
+        put_utf8(cur.text, c);
+        cur32.back() = c;
+      };
+      if (const char32_t c = compose_accent(cur32.back(), u); c && within(last, b)) {
+        replace_last(c);
+        cur.box.y0 = std::min(cur.box.y0, b.y0), cur.box.y1 = std::max(cur.box.y1, b.y1);
+        continue;
+      }
+      if (const char32_t c = compose_accent(u, cur32.back()); c && within(b, last)) {
+        replace_last(c);
+        cur.box.x0 = std::min(cur.box.x0, b.x0), cur.box.x1 = std::max(cur.box.x1, b.x1);
+        cur.box.y0 = std::min(cur.box.y0, b.y0), cur.box.y1 = std::max(cur.box.y1, b.y1);
+        last = b;
+        pending_space = false;
+        continue;
+      }
+    }
     // Reading direction as displayed: the step from one drawn glyph to the next (upright_turn).
     if (!inv) {
       const float cx = 0.5f * (b.x0 + b.x1), cy = 0.5f * (b.y0 + b.y1), sz = std::max(b.w(), b.h());
@@ -662,10 +826,16 @@ PageText extract_page_text(void *doc, int page_index) {
     // Effective size (font size x text-matrix scale) and the glyph's ink bottom, for the script
     // split below (liteparse extract.rs size_break).
     float fs = (float)FPDFText_GetFontSize(tp, i);
+    bool slant = false;
     {
       FS_MATRIX cm;
-      if (FPDFText_GetMatrix(tp, i, &cm)) fs *= (float)std::sqrt((double)cm.c * cm.c + (double)cm.d * cm.d);
+      if (FPDFText_GetMatrix(tp, i, &cm)) {
+        fs *= (float)std::sqrt((double)cm.c * cm.c + (double)cm.d * cm.d);
+        // upright text (no rotation) sheared by >= ~8 degrees
+        slant = std::fabs(cm.b) < 0.05f * std::fabs(cm.a) && std::fabs(cm.c) > 0.14f * std::fabs(cm.d) && cm.a * cm.d > 0;
+      }
     }
+    const int dec = deco(b);
     float ink_bottom = b.y1, ink_h = b.h();
     {
       double sl, sr, sb, st;
@@ -687,7 +857,7 @@ PageText extract_page_text(void *doc, int page_index) {
       const bool size_break = shifted && item_fs > 0 && fs > 0 && (fs < item_fs * 0.78f || item_fs < fs * 0.78f);
       const bool other = !y_overlap || gap >= kMaxInlineGap || gap < -3 * char_w || font != cur.font ||
                          b.y0 > last.y1 + kYTol;
-      bool brk = other || size_break;
+      bool brk = other || size_break || dec != cur_deco || slant != cur_slant;
       if (!brk && pending_space && gap > 2.2f * avg_w) brk = true;
       if (brk) {
         // Split by the size step alone: the new run keeps its host's band (liteparse script_geom).
@@ -702,6 +872,8 @@ PageText extract_page_text(void *doc, int page_index) {
     }
     if (cur32.empty()) {
       cur.box = b; cur.font = font; item_fs = fs; cur_first = i;
+      cur_deco = dec, cur_slant = slant;
+      if (slant) cur.style |= kStyleItalic;
       if (next_band) cur.has_band = true, cur.band_y0 = next_y0, cur.band_y1 = next_y1;
       next_band = false;
     }
@@ -747,7 +919,7 @@ PageText extract_page_text(void *doc, int page_index) {
   // ("i" vs "m") is proportional whatever its FixedPitch flag says (seen on embedded Roboto).
   for (size_t f = 0; f < font_flags.size(); ++f)
     if (font_wn[f] >= 8 && font_wmax[f] > 1.3f * font_wmin[f]) font_proportional_mark(font_flags[f]);
-  assign_styles(pt, font_flags, font_weight, collect_hsegs(page, vp));
+  assign_styles(pt, font_flags, font_weight, segs, marks);
   for (TextItem &it : pt.items)
     if (it.has_band) it.box.y0 = std::min(it.box.y0, it.band_y0), it.box.y1 = std::max(it.box.y1, it.band_y1);
   if (tp) FPDFText_ClosePage(tp);

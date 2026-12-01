@@ -22,7 +22,7 @@ namespace hp {
 // A byte range of a line's text set in one inline style (StyleBit set, text_layer.h).
 struct StyleRun {
   uint32_t b, e;
-  uint8_t style;
+  uint16_t style;
 };
 
 struct PageLine {
