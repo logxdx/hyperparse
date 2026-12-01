@@ -42,9 +42,10 @@ struct ModelConfig {
   // PP-OCRv6 tiers for text detection and recognition: tiny | small | medium (engine_build.h).
   std::string det_tier = "tiny";
   std::string rec_tier = "tiny";
-  // Small text: detected lines at most fine_pt high (points) are read by a second, larger recognizer tier
-  // ("" = none; ignored when it is rec_tier). Small print is where the small tiers lose most (olmOCR
-  // long_tiny_text, small tier: 80.3 -> 84.8 with medium on every line).
+  // Small print: a page whose detected lines are mostly (>= 60% of >= 20) at most fine_pt high (points) is
+  // detected again and read by a larger tier ("" = none; det / rec each only when it differs from their tier).
+  // Small print is where the small tiers lose most (olmOCR long_tiny_text, small tier: 80.3 -> 84.8 with the
+  // medium detector and recognizer); other pages are left alone, so it costs little on ordinary documents.
   std::string fine_tier = {};
   float fine_pt = 10.5f;
   bool ocr = true;               // load det + rec; without them, pages without a text layer get layout only
@@ -64,7 +65,7 @@ inline ModelNeeds model_needs(const ModelConfig &cfg) {
   return {cfg.ocr,         cfg.formula,          cfg.tables,
           cfg.ordernet,    cfg.tables_precision, cfg.order_precision,
           cfg.rec == RecMode::kWidthBucket,      cfg.det_tier, cfg.rec_tier,
-          cfg.fine_tier == cfg.rec_tier ? std::string() : cfg.fine_tier};
+          cfg.fine_tier};
 }
 
 // Wall time per component while constructing a ModelSet: plan read +
@@ -142,6 +143,8 @@ class ModelSet {
   [[nodiscard]] CropBatch &det_crops() { return det_crops_; }
   [[nodiscard]] TextRecognizer &rec() { return *rec_; }
   [[nodiscard]] bool has_fine_rec() const { return fine_rec_ != nullptr; }
+  [[nodiscard]] bool has_fine_det() const { return fine_det_ != nullptr; }
+  [[nodiscard]] TextDet &fine_det() { return *fine_det_; }
   [[nodiscard]] TextRecognizer &fine_rec() { return *fine_rec_; }
   [[nodiscard]] float fine_pt() const { return cfg_.fine_pt; }
   [[nodiscard]] FormulaRecognizer &formula() { return *formula_; }
@@ -162,7 +165,8 @@ class ModelSet {
   std::unique_ptr<TextDet> det_;
   CropBatch det_crops_;
   std::unique_ptr<TextRecognizer> rec_;
-  std::unique_ptr<TextRecognizer> fine_rec_;  // small text (ModelConfig::fine_tier)
+  std::unique_ptr<TextRecognizer> fine_rec_;  // small print (ModelConfig::fine_tier)
+  std::unique_ptr<TextDet> fine_det_;
   std::unique_ptr<FormulaRecognizer> formula_;
   std::unique_ptr<tn::TableNet> tablenet_;
   std::unique_ptr<TableCells> cells_;

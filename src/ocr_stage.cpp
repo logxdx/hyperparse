@@ -140,6 +140,23 @@ void launch_rec(ModelSet &m, OcrJob &job, const PageText &pt, const Route &rt) {
   std::vector<hp::core::Box> boxes;
   if (job.plan.region_det) boxes = region_boxes_to_page(m.det().collect(), job.plan.pack, g);
   else if (job.plan.need_det) boxes = m.det().collect();
+  // Small print (ModelConfig::fine_tier): most of a fully detected page's lines are small. The page is detected
+  // again by the larger detector, on the same input, and all its lines go to the larger recognizer.
+  const float px = g.px_per_pt();
+  if (job.plan.need_det && !job.plan.region_det && (m.has_fine_rec() || m.has_fine_det()) && boxes.size() >= 20) {
+    size_t small = 0;
+    for (const auto &b : boxes) {
+      const auto bb = hp::core::aabb(b);
+      small += bb[2] - bb[0] > bb[3] - bb[1] && static_cast<float>(bb[3] - bb[1]) <= m.fine_pt() * px;
+    }
+    if (small * 10 >= boxes.size() * 6) {
+      job.out.small_print = true;
+      if (m.has_fine_det()) {
+        m.fine_det().take_input(m.det(), m.ocr_stream());
+        boxes = m.fine_det().run(m.ocr_stream());
+      }
+    }
+  }
   job.out.det_boxes = static_cast<int>(boxes.size());
   // Box order is left as det emits it. That order is run-dependent: the core
   // CCL/JFA postprocess compacts with atomics, and boxes also jitter by 1-2 px.
@@ -148,7 +165,6 @@ void launch_rec(ModelSet &m, OcrJob &job, const PageText &pt, const Route &rt) {
   // differing pages from 54 to 24 but lowered Textract word F1 on the 751 IDL
   // scans from 0.8944 to 0.8925 (merge/batching order), so it is not done.
 
-  const float px = g.px_per_pt();
   std::vector<hp::core::Box> &keep = job.keep;
   keep.clear();
   for (const auto &b : boxes) {
@@ -177,13 +193,10 @@ void launch_rec(ModelSet &m, OcrJob &job, const PageText &pt, const Route &rt) {
   const hp::core::GpuImage img{const_cast<uint8_t *>(job.page), static_cast<size_t>(g.w) * 3, g.h, g.w};
   // Detected lines and text-layer-guided reads are batched apart (the guided ones
   // without the CJK classes on a non-CJK page), in one enqueue.
-  // Detected lines of small text go to the small-text recognizer, when there is one.
+  // The detected lines of a small-print page go to the small-print recognizer, when there is one.
   job.main_idx.clear(), job.fine_idx.clear();
-  for (size_t i = 0; i < keep.size(); ++i) {
-    const auto bb = hp::core::aabb(keep[i]);
-    const bool fine = m.has_fine_rec() && i < job.n_detected && static_cast<float>(bb[3] - bb[1]) <= m.fine_pt() * g.px_per_pt() && bb[2] - bb[0] > bb[3] - bb[1];
-    (fine ? job.fine_idx : job.main_idx).push_back(i);
-  }
+  for (size_t i = 0; i < keep.size(); ++i)
+    (m.has_fine_rec() && job.out.small_print && i < job.n_detected ? job.fine_idx : job.main_idx).push_back(i);
   std::vector<hp::core::Box> detected, guided, fine;
   for (const size_t i : job.main_idx) (i < job.n_detected ? detected : guided).push_back(keep[i]);
   for (const size_t i : job.fine_idx) fine.push_back(keep[i]);

@@ -94,6 +94,12 @@ float *TextDet::canvas_input(int w, int h) {
   return d_in_.get();
 }
 
+void TextDet::take_input(const TextDet &o, cudaStream_t stream) {
+  page_w_ = o.run_page_w_, page_h_ = o.run_page_h_, in_w_ = o.run_w_, in_h_ = o.run_h_;
+  CUDA_CHECK(cudaMemcpyAsync(d_in_.get(), o.d_in_.get(), sizeof(float) * 3 * static_cast<size_t>(in_w_) * in_h_,
+                             cudaMemcpyDeviceToDevice, stream));
+}
+
 float TextDet::page_scale(int page_w, int page_h) const {
   return static_cast<float>(std::min(1.0, static_cast<double>(max_side_) / std::max(page_w, page_h)));
 }

@@ -41,6 +41,7 @@ struct OcrPageResult {
   double canvas_px = 0;      // region det canvas area
   double det_ms = 0, rec_ms = 0;  // GPU-thread time in the det and rec phases (launch + wait)
   int script_lines = 0, script_reads = 0, script_replaced = 0;  // script router (script_router.h)
+  bool small_print = false;  // read with the small-print tier (ModelConfig::fine_tier)
   double script_ms = 0;
 };
 
@@ -59,7 +60,7 @@ struct OcrJob {
   const uint8_t *page = nullptr;  // lane page buffer (u8 BGR)
   std::vector<hp::core::Box> keep;  // boxes sent to rec: detected first, then text-layer-guided
   size_t n_detected = 0;
-  std::vector<size_t> main_idx, fine_idx;  // keep indices read by models.rec() / models.fine_rec() (small text)
+  std::vector<size_t> main_idx, fine_idx;  // keep indices read by models.rec() / models.fine_rec() (small print)
   OcrPageResult out;
 };
 

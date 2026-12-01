@@ -40,6 +40,8 @@ class TextDet {
   void enqueue(cudaStream_t stream);
   // Waits for the enqueued det; boxes in page px (canvas px for canvas_input).
   [[nodiscard]] std::vector<hp::core::Box> collect();
+  // Takes the input `o` last ran on (same max side; its buffer must still hold that page) for the next run.
+  void take_input(const TextDet &o, cudaStream_t stream);
   [[nodiscard]] std::vector<hp::core::Box> run(cudaStream_t stream) {
     enqueue(stream);
     return collect();
