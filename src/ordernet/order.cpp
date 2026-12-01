@@ -13,10 +13,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cwctype>
 #include <cstddef>
 #include <limits>
 #include <map>
 #include <numeric>
+#include <set>
 #include <string_view>
 
 #include "ordernet/text.h"
@@ -260,6 +262,25 @@ bool cjk(char32_t o) {
 
 // Join the lines of one paragraph. 'tumori-' + 'genesis' -> 'tumorigenesis'; a line break
 // between two CJK characters takes no space.
+char32_t lc(char32_t c) { return static_cast<char32_t>(std::towlower(static_cast<wint_t>(c))); }
+
+// Hyphenated words that the page has in the middle of a line ("guide-lines", lower case): a line-end hyphen
+// that makes one of them is the word's own hyphen and stays. Set by page_markdown for its page.
+thread_local const std::set<std::u32string> *t_hyphenated = nullptr;
+
+// The last whitespace-separated token of s (lower case).
+std::u32string last_token(const std::u32string &s) {
+  size_t b = s.size();
+  while (b > 0 && !py::isspace(s[b - 1])) --b;
+  std::u32string t = s.substr(b);
+  for (char32_t &c : t) c = lc(c);
+  return t;
+}
+
+bool url_token(const std::u32string &t) {
+  return t.find(U"://") != std::u32string::npos || t.rfind(U"www.", 0) == 0 || t.rfind(U"(http", 0) == 0;
+}
+
 std::string join_lines(const std::vector<std::u32string> &texts) {
   std::u32string out;
   for (const auto &raw : texts) {
@@ -267,8 +288,21 @@ std::string join_lines(const std::vector<std::u32string> &texts) {
     if (t.empty()) continue;
     if (out.size() > 1 && out.back() == U'-' && py::isalpha(out[out.size() - 2]) && py::isalpha(t[0]) &&
         py::islower(t[0])) {
-      out.pop_back();
+      // Keep the hyphen of a URL broken at its hyphen, and of a word the page hyphenates mid-line.
+      const std::u32string tok = last_token(out);
+      bool keep = url_token(tok);
+      if (!keep && t_hyphenated) {
+        size_t e = 0;
+        while (e < t.size() && py::isalpha(t[e])) ++e;
+        std::u32string w = tok;
+        while (!w.empty() && !py::isalpha(w.front())) w.erase(w.begin());
+        for (size_t i = 0; i < e; ++i) w += lc(t[i]);
+        keep = t_hyphenated->count(w) > 0;
+      }
+      if (!keep) out.pop_back();
       out += t;
+    } else if (!out.empty() && out.back() == U'/' && url_token(last_token(out))) {
+      out += t;  // a URL broken after a slash
     } else if (!out.empty() && cjk(out.back()) && cjk(t[0])) {
       out += t;
     } else {
@@ -770,6 +804,28 @@ std::vector<std::vector<int>> split_blocks(const std::vector<int> &order, const 
 // A block whose lines are all one formula ($...$) becomes display math, one $$...$$ per line.
 std::string page_markdown(const std::vector<Line> &lines, const std::vector<int> &order, const Heads &h,
                           bool keep_furniture, const std::vector<std::string> *md) {
+  // Hyphenated words inside the page's lines (not at a line end), for join_lines.
+  std::set<std::u32string> hyphenated;
+  for (const Line &l : lines) {
+    const std::u32string s = py::utf32(l.text);
+    size_t i = 0;
+    while (i < s.size()) {
+      while (i < s.size() && py::isspace(s[i])) ++i;
+      size_t j = i;
+      while (j < s.size() && !py::isspace(s[j])) ++j;
+      if (j < s.size()) {  // not the line's last token
+        std::u32string w;
+        for (size_t k = i; k < j; ++k)
+          if (py::isalpha(s[k]) || s[k] == U'-') w += lc(s[k]);
+        if (w.size() >= 5 && w.find(U'-') != std::u32string::npos && w.front() != U'-' && w.back() != U'-') hyphenated.insert(w);
+      }
+      i = j;
+    }
+  }
+  t_hyphenated = &hyphenated;
+  struct Reset {
+    ~Reset() { t_hyphenated = nullptr; }
+  } reset;
   // Blocks and their classes, then three repairs on neighbours in reading order:
   //  - a heading wrapped onto a second line that came out as a second Section-Header block (similar height,
   //    no more than a small line gap, overlapping horizontally) joins the first: one "## " heading;
