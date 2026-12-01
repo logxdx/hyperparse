@@ -36,7 +36,7 @@ constexpr const char *kUsage =
     "  --rec-model M          PP-OCRv6 text recognizer: tiny (default) | small | medium\n"
     "  --ocr-model M          both of the above\n"
     "  --small-text-model M   det + rec tier for pages of small print (most lines at most --small-text-pt\n"
-    "                         high): none | tiny | small | medium (none)\n"
+    "                         high): none | tiny | small | medium (medium)\n"
     "  --small-text-pt N      small-print line height, points (10.5)\n"
     "  --no-ocr               don't load det/rec (text layer + layout only)\n"
     "  --no-formula           don't load the formula model\n"

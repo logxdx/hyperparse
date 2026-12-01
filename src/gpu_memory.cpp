@@ -72,6 +72,13 @@ GpuMemoryPlan plan_gpu_memory(ModelConfig &cfg, GpuMemoryMode mode) {
   plan.total_mib = g.total_mib;
 
   if (mode == GpuMemoryMode::kAuto) {
+    // The small-print tier goes first: it only reads pages of small print, which the base tier also reads. It
+    // stays only with 1 GiB to spare: on a 6 GB laptop GPU it fit the estimate (5.1 of 5.7 GiB free) and the
+    // server then ran out of memory under OmniParseBench's load (eight documents in flight, large page images).
+    if (estimate_mib(cfg) + 1024 > g.free_mib && !cfg.fine_tier.empty()) {
+      cfg.fine_tier.clear();
+      plan.left_out.emplace_back("small-print OCR");
+    }
     // Optional models, largest first: each one only matters for some documents.
     struct Optional {
       bool ModelConfig::*on;

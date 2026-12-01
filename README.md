@@ -86,6 +86,7 @@ hyperparse <in.pdf> [options]
 | `--table-model auto\|cells\|layoutnet` | Which model gives table structure. `auto` (default) uses the table-cell detector for ruled tables when it is installed and LayoutNet for the rest; `cells` uses the detector for every table; `layoutnet` never uses it. Server: `table_model=` per request, `--table-model` for the default. |
 | `--no-ordernet` | Use XY-cut reading order instead of the OrderNet model. |
 | `--no-scripts` | Keep PP-OCRv6's reading of every OCR line instead of re-reading lines in other scripts with Indra OCR (the [script router](#script-router)). Server: the same flag. |
+| `--small-text-model M` / `--small-text-pt N` | Pages of small print (most detected lines at most N pt high, 10.5) are detected again and read by the M tier (medium by default; `none` turns it off). olmOCR long_tiny_text 80.3 -> 84.2, multi_column 77.0 -> 78.1 with the small tier; about 85 ms more per small-print page and 1.8 GB more GPU memory (`--gpu-memory auto` leaves it out unless 1 GiB stays free beyond the estimate: on a 6 GB laptop GPU it is off; force it with `--gpu-memory full`). Server: the same flags. |
 | `--gpu-memory auto\|full` | `auto` leaves out the formula model, then LayoutNet, if the GPU has too little free memory (default). `full` loads everything. |
 | `--models DIR` | Use model files from a local folder instead of Hugging Face. |
 | `--prepare-models` | Download the models, build the engines and exit. |

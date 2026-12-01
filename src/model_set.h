@@ -46,7 +46,8 @@ struct ModelConfig {
   // detected again and read by a larger tier ("" = none; det / rec each only when it differs from their tier).
   // Small print is where the small tiers lose most (olmOCR long_tiny_text, small tier: 80.3 -> 84.8 with the
   // medium detector and recognizer); other pages are left alone, so it costs little on ordinary documents.
-  std::string fine_tier = {};
+  // On by default where the GPU has room: --gpu-memory auto leaves it out unless 1 GiB stays spare (gpu_memory.cpp).
+  std::string fine_tier = "medium";
   float fine_pt = 10.5f;
   bool ocr = true;               // load det + rec; without them, pages without a text layer get layout only
   bool formula = true;           // load PP-FormulaNet-S
