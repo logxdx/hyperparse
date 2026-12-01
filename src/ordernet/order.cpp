@@ -12,6 +12,7 @@
 #include "ordernet/order.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cwctype>
 #include <cstddef>
@@ -505,7 +506,7 @@ std::string table_html(const std::vector<Box> &boxes, const std::vector<std::str
 
 // _block_part: one block's markdown appended to parts (nothing for dropped furniture).
 void block_part(std::vector<std::string> &parts, const std::vector<int> &blk, const std::vector<Line> &lines,
-                int cls, bool keep_furniture, const std::vector<std::string> *md) {
+                int cls, bool keep_furniture, const std::vector<std::string> *md, int level = 2) {
   if ((cls == kHeader || cls == kFooter) && !keep_furniture) return;
   // Styled Markdown per line when given (style_md.h); section headings keep plain text (a
   // uniformly bold heading line is not re-emphasised), and table cells always do.
@@ -526,7 +527,7 @@ void block_part(std::vector<std::string> &parts, const std::vector<int> &blk, co
     return;
   }
   if (cls == kSection) {
-    parts.push_back("## " + join_lines(texts));
+    parts.push_back(std::string(static_cast<size_t>(std::clamp(level, 1, 6)), '#') + " " + join_lines(texts));
   } else if (cls == kTable && blk.size() > 1) {
     std::vector<std::string> ct;
     for (int i : blk) ct.push_back(lines[i].text);
@@ -996,7 +997,11 @@ std::string page_markdown(const std::vector<Line> &lines, const std::vector<int>
       }
       bool bold = md != nullptr, tall = body > 0;
       for (int i : blk) bold &= wholly_bold(i), tall &= height(i) >= 1.35f * body;
-      if (bold || tall) cls[k] = kSection;
+      // ALL CAPS: every cased letter upper case, at least 4 of them (a heading convention; "FIND US").
+      int upper = 0, lower = 0;
+      for (const char ch : text) upper += ch >= 'A' && ch <= 'Z', lower += ch >= 'a' && ch <= 'z';
+      const bool caps = upper >= 4 && lower == 0 && blk.size() == 1;
+      if (bold || tall || caps) cls[k] = kSection;
     }
   }
   size_t first_note = std::string::npos;
@@ -1016,9 +1021,60 @@ std::string page_markdown(const std::vector<Line> &lines, const std::vector<int>
     blocks = std::move(body), cls = std::move(body_cls);
   }
   std::vector<std::string> parts;
+  // Heading levels. Tiers of heading size (median line height, within 12%), largest first; the largest tier is
+  // the title ("#") only when it stands out (>= 1.25x the next tier) with at most two headings, otherwise the
+  // tiers start at "##". Numbered headings take their level from the numbering ("2." ##, "2.1" ###, ...).
+  std::vector<int> level(blocks.size(), 2);
+  {
+    auto block_h = [&](const std::vector<int> &blk) {
+      std::vector<float> hs;
+      for (int i : blk) hs.push_back(height(i));
+      std::nth_element(hs.begin(), hs.begin() + hs.size() / 2, hs.end());
+      return hs[hs.size() / 2];
+    };
+    auto numbering_depth = [&](const std::vector<int> &blk) {
+      const std::string &t = lines[blk.front()].text;
+      size_t i = t.find_first_not_of(' ');
+      if (i == std::string::npos || !std::isdigit(static_cast<unsigned char>(t[i]))) return 0;
+      int depth = 0;
+      while (i < t.size() && std::isdigit(static_cast<unsigned char>(t[i]))) {
+        size_t j = i;
+        while (j < t.size() && std::isdigit(static_cast<unsigned char>(t[j]))) ++j;
+        if (j - i > 2) return 0;  // a year or a figure, not a section number
+        ++depth;
+        if (j < t.size() && t[j] == '.' && j + 1 < t.size() && std::isdigit(static_cast<unsigned char>(t[j + 1]))) i = j + 1;
+        else {
+          i = j;
+          break;
+        }
+      }
+      if (i < t.size() && (t[i] == '.' || t[i] == ')')) ++i;
+      return i < t.size() && t[i] == ' ' && depth <= 4 ? depth : 0;
+    };
+    std::vector<std::pair<float, size_t>> heads;
+    for (size_t k = 0; k < blocks.size(); ++k)
+      if (cls[k] == kSection) heads.push_back({block_h(blocks[k]), k});
+    std::sort(heads.begin(), heads.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+    std::vector<std::vector<size_t>> tiers;
+    float tier_h = 0;
+    for (const auto &[hh, k] : heads) {
+      if (tiers.empty() || hh < 0.88f * tier_h) tiers.emplace_back(), tier_h = hh;
+      tiers.back().push_back(k);
+    }
+    int base = 2;
+    if (tiers.size() >= 2 && tiers[0].size() <= 2) {
+      const float h0 = block_h(blocks[tiers[0].front()]), h1 = block_h(blocks[tiers[1].front()]);
+      if (h0 >= 1.25f * h1) base = 1;
+    }
+    for (size_t t = 0; t < tiers.size(); ++t)
+      for (size_t k : tiers[t]) level[k] = std::min(base + static_cast<int>(t), 4);
+    for (size_t k = 0; k < blocks.size(); ++k)
+      if (cls[k] == kSection)
+        if (const int d = numbering_depth(blocks[k])) level[k] = std::min(1 + d, 5);
+  }
   for (size_t k = 0; k < blocks.size(); ++k) {
     if (k == first_note) parts.push_back("<!-- footnotes -->");  // doc_assembly.h: the page's body ends here
-    block_part(parts, blocks[k], lines, cls[k], keep_furniture, md);
+    block_part(parts, blocks[k], lines, cls[k], keep_furniture, md, level[k]);
   }
   std::string out;
   for (const auto &p : parts) {
