@@ -425,6 +425,57 @@ std::vector<RectF> collect_highlights(FPDF_PAGE page, const Viewport &vp) {
   return out;
 }
 
+}  // namespace
+
+float font_ink(void *fpdf_font, const std::vector<uint32_t> &codes) {
+  auto *f = static_cast<FPDF_FONT>(fpdf_font);
+  double area = 0, adv = 0;
+  for (const uint32_t code : codes) {
+    float w = 0;
+    if (!FPDFFont_GetGlyphWidthFromCharCode(f, code, 1.f, &w) || w <= 0) continue;
+    FPDF_GLYPHPATH gp = FPDFFont_GetGlyphPathFromCharCode(f, code, 1.f);
+    if (!gp) continue;
+    const int n = FPDFGlyphPath_CountGlyphSegments(gp);
+    // Signed area of the outline (shoelace), Bezier segments flattened at quarter steps; holes come out
+    // negative against their outer contour, so the sum is the inked area.
+    double a = 0;
+    float sx = 0, sy = 0, px = 0, py = 0;
+    auto edge = [&](float x, float y) { a += static_cast<double>(px) * y - static_cast<double>(x) * py, px = x, py = y; };
+    for (int k = 0; k < n; ++k) {
+      FPDF_PATHSEGMENT s = FPDFGlyphPath_GetGlyphPathSegment(gp, k);
+      float x = 0, y = 0;
+      if (!s || !FPDFPathSegment_GetPoint(s, &x, &y)) continue;
+      const int t = FPDFPathSegment_GetType(s);
+      if (t == FPDF_SEGMENT_MOVETO) {
+        edge(sx, sy);
+        sx = px = x, sy = py = y;
+      } else if (t == FPDF_SEGMENT_BEZIERTO && k + 2 < n) {
+        float x2 = 0, y2 = 0, x3 = 0, y3 = 0;
+        FPDFPathSegment_GetPoint(FPDFGlyphPath_GetGlyphPathSegment(gp, k + 1), &x2, &y2);
+        FPDF_PATHSEGMENT e = FPDFGlyphPath_GetGlyphPathSegment(gp, k + 2);
+        FPDFPathSegment_GetPoint(e, &x3, &y3);
+        const float x0 = px, y0 = py;
+        for (int q = 1; q <= 4; ++q) {
+          const float u = 0.25f * q, v = 1 - u;
+          edge(v * v * v * x0 + 3 * v * v * u * x + 3 * v * u * u * x2 + u * u * u * x3,
+               v * v * v * y0 + 3 * v * v * u * y + 3 * v * u * u * y2 + u * u * u * y3);
+        }
+        k += 2;
+        if (FPDFPathSegment_GetClose(e)) edge(sx, sy);
+        continue;
+      } else {
+        edge(x, y);
+      }
+      if (FPDFPathSegment_GetClose(s)) edge(sx, sy);
+    }
+    edge(sx, sy);
+    area += std::abs(a) / 2, adv += w;
+  }
+  return adv > 0 ? static_cast<float>(area / adv) : -1.f;
+}
+
+namespace {
+
 // Bit set in a font's flags (above the PDF's 19 defined ones) once its glyphs measured proportional.
 constexpr int kMeasuredProportional = 1 << 30;
 void font_proportional_mark(int &flags) { flags = (flags & ~1) | kMeasuredProportional; }
@@ -441,14 +492,43 @@ size_t trimmed_chars(const std::string &s) {
   return n;
 }
 
+// A font's family: its name without the subset tag ("ABCDEF+"), the style after '-' or ',', and a foundry
+// suffix (GillSans-Light, GillSansStd -> GillSans).
+std::string font_family(const std::string &name) {
+  std::string s = name.size() > 7 && name[6] == '+' ? name.substr(7) : name;
+  s = s.substr(0, s.find_first_of("-,"));
+  for (const char *suf : {"PSMT", "MT", "PS", "LTStd", "Std", "Pro"})
+    if (s.size() > std::strlen(suf) + 2 && s.ends_with(suf)) {
+      s.resize(s.size() - std::strlen(suf));
+      break;
+    }
+  return s;
+}
+
 void assign_styles(PageText &pt, const std::vector<int> &flags, const std::vector<int> &weight,
-                   const std::vector<HSeg> &segs, const std::vector<RectF> &marks) {
+                   const std::vector<HSeg> &segs, const std::vector<RectF> &marks, const std::vector<float> &ink) {
   constexpr int kFixedPitch = 1, kItalicFlag = 64, kForceBold = 262144;  // PDF font descriptor flags
+  // The body font: the one that sets the most characters. A font of its family that sets clearly darker
+  // (font_ink: Regular over Light 1.6x, Bold over Regular 1.3-1.6x on PB-1 docs) is bold, whatever its name
+  // says (variable fonts name every instance alike; a Light body makes the Regular its emphasis).
+  int body = -1;
+  {
+    std::vector<size_t> chars(pt.fonts.size(), 0);
+    for (const TextItem &it : pt.items)
+      if (it.font >= 0 && it.font < (int)chars.size()) chars[it.font] += it.text.size();
+    for (size_t f = 0; f < chars.size(); ++f)
+      if (chars[f] && (body < 0 || chars[f] > chars[body])) body = static_cast<int>(f);
+  }
+  const bool body_ink = body >= 0 && body < (int)ink.size() && ink[body] > 0;
+  const std::string body_family = body >= 0 ? font_family(pt.fonts[body]) : std::string();
   for (TextItem &it : pt.items) {
     if (it.font < 0 || it.font >= (int)flags.size()) continue;
     const std::string &n = pt.fonts[it.font];
     const int f = flags[it.font];
     if ((f & kForceBold) || weight[it.font] >= 600 || name_has(n, {"Bold", "Black", "Heavy", "Semibold", "Demibold"}))
+      it.style |= kStyleBold;
+    else if (body_ink && it.font != body && it.font < (int)ink.size() && ink[it.font] >= 1.25f * ink[body] &&
+             font_family(n) == body_family)
       it.style |= kStyleBold;
     if ((f & kItalicFlag) || name_has(n, {"Italic", "Oblique"})) it.style |= kStyleItalic;
     if (!(f & kMeasuredProportional) &&
@@ -456,10 +536,17 @@ void assign_styles(PageText &pt, const std::vector<int> &flags, const std::vecto
          name_has(n, {"Courier", "Mono", "Consolas", "Menlo", "Source Code", "Inconsolata", "Hack", "Fira Code"})))
       it.style |= kStyleMono;
   }
+  // Lines through or under text decorate words: an item of punctuation alone (a hyphen that a CAD drawing
+  // draws as a stroke of its own, a dash on a rule) is not struck or underlined.
+  auto wordy = [](const std::string &t) {
+    for (const unsigned char c : t)
+      if (c >= 0x80 || (c >= '0' && c <= '9') || ((c | 0x20) >= 'a' && (c | 0x20) <= 'z')) return true;
+    return false;
+  };
   // Strikethrough: a thin line through the item's middle band covering >= 60% of its width.
   for (TextItem &it : pt.items) {
     const RectF &b = it.box;
-    if ((it.style & kStyleMath) || b.w() <= 0 || b.h() <= 0) continue;
+    if ((it.style & kStyleMath) || b.w() <= 0 || b.h() <= 0 || !wordy(it.text)) continue;
     const float top = b.y0 + 0.20f * b.h(), bot = b.y0 + 0.65f * b.h();
     for (const HSeg &s : segs) {
       if (s.y < top || s.y > bot) continue;
@@ -477,7 +564,7 @@ void assign_styles(PageText &pt, const std::vector<int> &flags, const std::vecto
     std::vector<size_t> on;
     for (size_t i = 0; i < pt.items.size(); ++i) {
       const RectF &b = pt.items[i].box;
-      if ((pt.items[i].style & kStyleMath) || b.w() <= 0 || b.h() <= 0) continue;
+      if ((pt.items[i].style & kStyleMath) || b.w() <= 0 || b.h() <= 0 || !wordy(pt.items[i].text)) continue;
       if (s.y >= b.y0 + 0.80f * b.h() && s.y <= b.y1 + std::max(0.25f * b.h(), 2.f) && b.x0 < s.x1 && b.x1 > s.x0)
         on.push_back(i);
     }
@@ -663,8 +750,13 @@ PageText extract_page_text(void *doc, int page_index) {
   }
   std::vector<int> item_first;  // per pt.items entry: pdfium index of its first char
   int cur_first = 0;
+  // Fonts by pdfium handle (by name when an object has none): one PDF may carry several fonts of one name, e.g. the
+  // instances of a variable font, its bold among them.
   std::unordered_map<std::string, int> font_ids;
+  std::unordered_map<FPDF_FONT, int> font_ids_h;
   std::vector<int> font_flags, font_weight;  // per PageText::fonts entry (first object seen)
+  std::vector<FPDF_FONT> font_handle;
+  std::vector<std::vector<uint32_t>> font_codes;  // per font: char codes of up to 16 lowercase letters (font_ink)
   std::vector<float> font_wmin, font_wmax;   // per font: narrowest / widest alphanumeric advance (per em)
   std::vector<int> font_wn;
   TextItem cur;
@@ -724,6 +816,38 @@ PageText extract_page_text(void *doc, int page_index) {
   };
   int cur_deco = 0;
   bool cur_slant = false;
+  // Items break where a character's decoration changes, so a struck or underlined word becomes its own item. The
+  // decoration used for breaking is per character from a pre-pass; lines through or under text count only on runs of
+  // at least 3 characters
+  // (spaces between them do not end a run): a stray letter that touches a line of a drawing or form does not
+  // split its text (an Omni plan sheet lost two sentences into a table that way). When over a fifth of the
+  // page's characters sit on a line, lines through or under text stay per item and do not break (highlights do).
+  std::vector<int> brk_deco(static_cast<size_t>(std::max(n, 0)), 0);
+  bool deco_breaks = !segs.empty() || !marks.empty();
+  if (deco_breaks) {
+    int on = 0, all = 0;
+    std::vector<int> idx;  // chars with a box, in order
+    for (int i = 0; i < n; ++i) {
+      if (is_space(FPDFText_GetUnicode(tp, i))) continue;
+      FS_RECTF lr;
+      if (!FPDFText_GetLooseCharBox(tp, i, &lr)) continue;
+      const RectF b = vp.rect(lr.left, lr.bottom, lr.right, lr.top);
+      if (b.h() < 0.5f || b.w() <= 0) continue;
+      brk_deco[i] = deco(b);
+      idx.push_back(i);
+      ++all, on += (brk_deco[i] & 3) != 0;
+    }
+    // Too many characters on lines: only highlights still break.
+    if (all == 0 || on > all / 5)
+      for (int &d : brk_deco) d &= 4;
+    for (size_t k = 0; k < idx.size();) {
+      size_t e = k;
+      while (e < idx.size() && brk_deco[idx[e]] == brk_deco[idx[k]]) ++e;
+      if (brk_deco[idx[k]] && e - k < 3)
+        for (size_t q = k; q < e; ++q) brk_deco[idx[q]] &= 4;  // highlights are never a stray touch
+      k = e;
+    }
+  }
 
   bool dir_have = false;
   float dir_cx = 0, dir_cy = 0, dir_sz = 0;
@@ -769,14 +893,25 @@ PageText extract_page_text(void *doc, int page_index) {
       int flags = 0;
       const unsigned long len = FPDFText_GetFontInfo(tp, i, fbuf, sizeof fbuf, &flags);
       const std::string name = len > 1 ? std::string(fbuf, std::min<size_t>(len - 1, sizeof fbuf - 1)) : std::string();
-      auto [it, added] = font_ids.try_emplace(name, (int)pt.fonts.size());
+      FPDF_FONT fh = o ? FPDFTextObj_GetFont(o) : nullptr;
+      int id = -1;
+      bool added = false;
+      if (fh) {
+        auto [it, a] = font_ids_h.try_emplace(fh, (int)pt.fonts.size());
+        id = it->second, added = a;
+      } else {
+        auto [it, a] = font_ids.try_emplace(name, (int)pt.fonts.size());
+        id = it->second, added = a;
+      }
       if (added) {
+        font_handle.push_back(fh);
+        font_codes.emplace_back();
         pt.fonts.push_back(name);
         font_flags.push_back(flags);
         font_weight.push_back(FPDFText_GetFontWeight(tp, i));
         font_wmin.push_back(1e9f), font_wmax.push_back(0.f), font_wn.push_back(0);
       }
-      font = it->second;
+      font = id;
     }
     if (inv && skip_invisible) continue;
     double l, r, bo, t;
@@ -835,7 +970,6 @@ PageText extract_page_text(void *doc, int page_index) {
         slant = std::fabs(cm.b) < 0.05f * std::fabs(cm.a) && std::fabs(cm.c) > 0.14f * std::fabs(cm.d) && cm.a * cm.d > 0;
       }
     }
-    const int dec = deco(b);
     float ink_bottom = b.y1, ink_h = b.h();
     {
       double sl, sr, sb, st;
@@ -857,7 +991,7 @@ PageText extract_page_text(void *doc, int page_index) {
       const bool size_break = shifted && item_fs > 0 && fs > 0 && (fs < item_fs * 0.78f || item_fs < fs * 0.78f);
       const bool other = !y_overlap || gap >= kMaxInlineGap || gap < -3 * char_w || font != cur.font ||
                          b.y0 > last.y1 + kYTol;
-      bool brk = other || size_break || dec != cur_deco || slant != cur_slant;
+      bool brk = other || size_break || (deco_breaks && brk_deco[i] != cur_deco) || slant != cur_slant;
       if (!brk && pending_space && gap > 2.2f * avg_w) brk = true;
       if (brk) {
         // Split by the size step alone: the new run keeps its host's band (liteparse script_geom).
@@ -872,7 +1006,7 @@ PageText extract_page_text(void *doc, int page_index) {
     }
     if (cur32.empty()) {
       cur.box = b; cur.font = font; item_fs = fs; cur_first = i;
-      cur_deco = dec, cur_slant = slant;
+      cur_deco = brk_deco[i], cur_slant = slant;
       if (slant) cur.style |= kStyleItalic;
       if (next_band) cur.has_band = true, cur.band_y0 = next_y0, cur.band_y1 = next_y1;
       next_band = false;
@@ -887,6 +1021,10 @@ PageText extract_page_text(void *doc, int page_index) {
     cur.unmapped += map_error && !rec;
     pt.recovered += rec != nullptr;
     width_sum += b.w();
+    if (font >= 0 && !lig && u >= 'a' && u <= 'z' && font_codes[font].size() < 16) {
+      const uint32_t code = FPDFText_GetCharCode(tp, i);
+      if (std::ranges::find(font_codes[font], code) == font_codes[font].end()) font_codes[font].push_back(code);
+    }
     if (font >= 0 && fs > 0 && !lig && u < 0x80 && std::isalnum(static_cast<int>(u))) {
       const float wn = b.w() / fs;
       font_wmin[font] = std::min(font_wmin[font], wn), font_wmax[font] = std::max(font_wmax[font], wn);
@@ -919,7 +1057,11 @@ PageText extract_page_text(void *doc, int page_index) {
   // ("i" vs "m") is proportional whatever its FixedPitch flag says (seen on embedded Roboto).
   for (size_t f = 0; f < font_flags.size(); ++f)
     if (font_wn[f] >= 8 && font_wmax[f] > 1.3f * font_wmin[f]) font_proportional_mark(font_flags[f]);
-  assign_styles(pt, font_flags, font_weight, segs, marks);
+  // How dark each font sets (font_ink), for bold relative to the page's body font.
+  std::vector<float> ink(font_handle.size(), -1.f);
+  for (size_t f = 0; f < font_handle.size(); ++f)
+    if (font_handle[f] && font_codes[f].size() >= 4) ink[f] = font_ink(font_handle[f], font_codes[f]);
+  assign_styles(pt, font_flags, font_weight, segs, marks, ink);
   for (TextItem &it : pt.items)
     if (it.has_band) it.box.y0 = std::min(it.box.y0, it.band_y0), it.box.y1 = std::max(it.box.y1, it.band_y1);
   if (tp) FPDFText_ClosePage(tp);

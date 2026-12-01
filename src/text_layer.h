@@ -80,6 +80,10 @@ struct Route {
 };
 
 PageText extract_page_text(void *fpdf_document, int page_index);
+// How dark a font sets: its glyphs' outline area per unit of advance width (em units), averaged over `codes`
+// (char codes of lowercase letters); -1 when no glyph could be measured. A bold weight of a family sets about
+// 1.3-1.6x darker than its regular, a regular 1.2-1.4x darker than its light.
+float font_ink(void *fpdf_font, const std::vector<uint32_t> &codes);
 Route route_page(PageText &pt);  // marks items dropped
 
 // Pages whose text runs sideways or upside down as displayed (a /Rotate on upright

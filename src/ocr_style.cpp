@@ -324,6 +324,12 @@ void style_ocr_lines(InkProbe &probe, const hp::core::GpuImage &page, std::vecto
         same.push_back(ink[k].stem);
     if (same.size() >= 10) rel[i] = ink[i].stem / std::max(median(same), 1e-3f);
   }
+  // A page whose words mostly lean (a slanted drawing font, a page set in italic) has italic for its body text:
+  // that is its typeface, not emphasis (Omni plan sheets came out with italic markers through their notes).
+  size_t long_words = 0, leaning = 0;
+  for (size_t k = 0; k < nw; ++k)
+    if (refs[k].e - refs[k].b >= 3 && ink[k].contrast > 0) ++long_words, leaning += ink[k].lean >= 0.15f;
+  const bool italic_body = long_words >= 20 && leaning > 0.35 * static_cast<double>(long_words);
   size_t i = 0;
   while (i < nw) {
     size_t e = i;
@@ -332,13 +338,13 @@ void style_ocr_lines(InkProbe &probe, const hp::core::GpuImage &page, std::vecto
     for (size_t k = i; k < e; ++k)
       if (refs[k].e - refs[k].b >= 3) lr.push_back(rel[k]), ll.push_back(ink[k].lean);
     const bool line_bold = lr.size() >= 1 && median(lr) >= 1.25f && *std::min_element(lr.begin(), lr.end()) > 0;
-    const bool line_italic = ll.size() >= 2 && median(ll) >= 0.12f;
+    const bool line_italic = !italic_body && ll.size() >= 2 && median(ll) >= 0.12f;
     std::vector<uint16_t> st(e - i, 0);
     for (size_t k = i; k < e; ++k) {
       if (refs[k].e - refs[k].b < 3 || ink[k].contrast <= 0) continue;
       uint16_t s = 0;
       if (ink[k].rule >= 0.95f && ink[k].ink < 0.45f) s |= kStyleUnderline;
-      if (line_italic || ink[k].lean >= 0.15f) s |= kStyleItalic;
+      if (line_italic || (!italic_body && ink[k].lean >= 0.15f)) s |= kStyleItalic;
       if (line_bold || rel[k] >= 1.35f) s |= kStyleBold;
       st[k - i] = s;
     }

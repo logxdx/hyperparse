@@ -824,6 +824,52 @@ std::string page_markdown(const std::vector<Line> &lines, const std::vector<int>
     }
     blocks.push_back(std::move(blk)), cls.push_back(c);
   }
+  // A short text block of one or two lines that does not end a sentence and stands out as a heading does (wholly
+  // bold, or its letters clearly taller than the page's body text) is a heading the models left as text.
+  {
+    std::vector<float> hs;
+    for (size_t k = 0; k < blocks.size(); ++k)
+      if (cls[k] == 0)
+        for (int i : blocks[k]) hs.push_back(height(i));
+    float body = 0;
+    if (hs.size() >= 8) {
+      std::nth_element(hs.begin(), hs.begin() + hs.size() / 2, hs.end());
+      body = hs[hs.size() / 2];
+    }
+    for (size_t k = 0; k < blocks.size(); ++k) {
+      const auto &blk = blocks[k];
+      if (cls[k] != 0 || blk.size() > 2 || ends_sentence(blk.back())) continue;
+      std::string text;
+      for (int i : blk) text += lines[i].text + " ";
+      int words = 0, letters = 0;
+      bool in_word = false;
+      for (const char ch : text) {
+        const bool sp = ch == ' ';
+        if (!sp && !in_word) ++words;
+        in_word = !sp;
+        letters += (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || static_cast<unsigned char>(ch) >= 0x80;
+      }
+      if (words > 12 || letters < 3 || text.front() == '-' || text.front() == '*' || text.front() == '|') continue;
+      // Not the first line of a paragraph: the next block starts in lower case, or this one ends on a function word.
+      if (k + 1 < blocks.size()) {
+        const std::string &nx = lines[blocks[k + 1].front()].text;
+        const size_t f = nx.find_first_not_of(' ');
+        if (f != std::string::npos && nx[f] >= 'a' && nx[f] <= 'z') continue;
+      }
+      {
+        std::string_view t(text);
+        while (!t.empty() && t.back() == ' ') t.remove_suffix(1);
+        std::string last(t.substr(t.find_last_of(' ') == std::string_view::npos ? 0 : t.find_last_of(' ') + 1));
+        for (char &ch : last) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        static constexpr std::string_view kJoin[] = {"a", "an", "the", "and", "or", "of", "in", "on", "to", "for",
+                                                     "with", "by", "at", "from", "as", "is", "are", "was", "that"};
+        if (std::ranges::find(kJoin, std::string_view(last)) != std::end(kJoin)) continue;
+      }
+      bool bold = md != nullptr, tall = body > 0;
+      for (int i : blk) bold &= wholly_bold(i), tall &= height(i) >= 1.35f * body;
+      if (bold || tall) cls[k] = kSection;
+    }
+  }
   std::vector<std::string> parts;
   for (size_t k = 0; k < blocks.size(); ++k) block_part(parts, blocks[k], lines, cls[k], keep_furniture, md);
   std::string out;
