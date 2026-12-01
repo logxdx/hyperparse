@@ -63,6 +63,55 @@ std::vector<PageLine> merge_into_lines(const std::vector<PageLine> &in, const st
     }
     items.insert(items.begin() + best + 1, *p);
   }
+  // Line numbers in the gutter between two columns (patents: 5, 10, 15 ... down the middle): numbers that
+  // are multiples of 5, outside tables, with text beside them on their row, stacked in one column of the page
+  // and rising down it. Left in, each lands inside a sentence of the column next to it ("claim 1, 55 wherein").
+  {
+    struct Num {
+      size_t i;
+      int v;
+      float cx, cy;
+    };
+    std::vector<Num> nums;
+    for (size_t i = 0; i < items.size(); ++i) {
+      const PageLine &p = items[i];
+      std::string_view t = p.text;
+      while (!t.empty() && t.front() == ' ') t.remove_prefix(1);
+      while (!t.empty() && t.back() == ' ') t.remove_suffix(1);
+      if (t.empty() || t.size() > 3 || !std::all_of(t.begin(), t.end(), [](char c) { return c >= '0' && c <= '9'; }))
+        continue;
+      const int v = std::stoi(std::string(t));
+      const float h = p.y1 - p.y0;
+      if (v == 0 || v % 5 || p.x1 - p.x0 > 2.5f * h) continue;
+      const float cx = 0.5f * (p.x0 + p.x1), cy = 0.5f * (p.y0 + p.y1);
+      bool in_table = false;
+      if (layout)
+        for (const LayoutBox &b : *layout)
+          in_table |= kDfineToPP[b.cls] == std::string_view("table") && cx >= b.x0 && cx <= b.x1 && cy >= b.y0 && cy <= b.y1;
+      bool beside = false;
+      for (const PageLine &q : items)
+        beside |= &q != &p && std::min(p.y1, q.y1) - std::max(p.y0, q.y0) >= 0.5f * h && (q.x1 <= p.x0 || q.x0 >= p.x1);
+      if (beside && !in_table) nums.push_back({i, v, cx, cy});
+    }
+    std::vector<char> drop(items.size(), 0);
+    for (const Num &a : nums) {
+      std::vector<const Num *> col;
+      const float h = items[a.i].y1 - items[a.i].y0;
+      for (const Num &b : nums)
+        if (std::abs(b.cx - a.cx) <= 1.5f * h) col.push_back(&b);
+      if (col.size() < 3) continue;
+      std::ranges::sort(col, {}, &Num::cy);
+      bool rising = true;
+      for (size_t k = 1; k < col.size(); ++k) rising &= col[k]->v > col[k - 1]->v;
+      if (rising) drop[a.i] = 1;
+    }
+    if (std::ranges::find(drop, 1) != drop.end()) {
+      std::vector<PageLine> kept;
+      for (size_t i = 0; i < items.size(); ++i)
+        if (!drop[i]) kept.push_back(std::move(items[i]));
+      items = std::move(kept);
+    }
+  }
   // Detected OCR lines, top to bottom and left to right: det emits them in a run-dependent order,
   // and the merge below joins neighbours in sequence (the same page came out differently from run
   // to run).

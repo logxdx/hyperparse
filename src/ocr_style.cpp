@@ -208,8 +208,13 @@ void style_ocr_lines(InkProbe &probe, const hp::core::GpuImage &page, std::vecto
       if (j == l.pos.size()) break;
       size_t e = j;
       while (e + 1 < l.pos.size() && piece(e + 1) != " ") ++e;
-      const float lo = j ? px(j - 1) : 0.f, hi = e + 1 < l.pos.size() ? px(e + 1) : static_cast<float>(n);
-      const int a = longest_in(runs, lo, px(j)), b = longest_in(runs, px(e), hi);
+      // The gap to a neighbouring word is looked for between the two words' nearest letters (not the space's own
+      // step, which may sit on either side of the gap's middle), so both words see the same gap.
+      size_t pj = j, ne = e + 1;
+      while (pj > 0 && piece(pj - 1) == " ") --pj;
+      while (ne < l.pos.size() && piece(ne) == " ") ++ne;
+      const float lo = pj ? px(pj - 1) : 0.f, hi = ne < l.pos.size() ? px(ne) : static_cast<float>(n);
+      const int a = j ? longest_in(runs, lo, px(j)) : -1, b = ne < l.pos.size() ? longest_in(runs, px(e), hi) : -1;
       int x0 = a >= 0 ? runs[a].first + runs[a].second : static_cast<int>(lo);
       int x1 = b >= 0 ? runs[b].first : static_cast<int>(hi);
       if (!j) while (x0 < n && c[x0] == 0) ++x0;
@@ -220,6 +225,66 @@ void style_ocr_lines(InkProbe &probe, const hp::core::GpuImage &page, std::vecto
         refs.push_back({&l, l.pos[j].byte, end});
       }
       j = e + 1;
+    }
+  }
+  // 2b. Line numbers in the gutter between two columns (patents: 5, 10, 15 ... down the middle) that det read as
+  // part of a line next to them ("60 consisting of", "elastomer is 65"): a multiple of 5 as a line's first or last
+  // word, a wide gap from the rest of the line (or alone on its line), stacked with at least two others and rising
+  // down the page.
+  {
+    struct Num {
+      size_t r;
+      int v;
+      float cx, cy;
+    };
+    std::vector<Num> nums;
+    for (size_t r = 0; r < refs.size(); ++r) {
+      const std::string_view t = std::string_view(refs[r].line->text).substr(refs[r].b, refs[r].e - refs[r].b);
+      if (t.empty() || t.size() > 3 || !std::all_of(t.begin(), t.end(), [](char c) { return c >= '0' && c <= '9'; }))
+        continue;
+      const int v = std::stoi(std::string(t));
+      if (v == 0 || v % 5) continue;
+      const float h = static_cast<float>(words[r].y1 - words[r].y0);
+      const bool starts = r == 0 || refs[r - 1].line != refs[r].line;
+      const bool ends = r + 1 == refs.size() || refs[r + 1].line != refs[r].line;
+      const bool first = starts && !ends && words[r + 1].x0 - words[r].x1 >= 0.5f * h;
+      const bool last = ends && !starts && words[r].x0 - words[r - 1].x1 >= 0.5f * h;
+      if (first || last || (starts && ends))  // a number alone on its line too (it goes with its stack)
+        nums.push_back({r, v, 0.5f * (words[r].x0 + words[r].x1), 0.5f * (words[r].y0 + words[r].y1)});
+    }
+    std::vector<char> drop(refs.size(), 0);
+    for (const Num &a : nums) {
+      const float h = static_cast<float>(words[a.r].y1 - words[a.r].y0);
+      std::vector<const Num *> col;
+      for (const Num &b : nums)
+        if (std::abs(b.cx - a.cx) <= 1.5f * h) col.push_back(&b);
+      if (col.size() < 3) continue;
+      std::ranges::sort(col, {}, &Num::cy);
+      bool rising = true;
+      for (size_t k = 1; k < col.size(); ++k) rising &= col[k]->v > col[k - 1]->v;
+      if (rising) drop[a.r] = 1;
+    }
+    if (std::ranges::find(drop, 1) != drop.end()) {
+      std::vector<WordBox> kw;
+      std::vector<WordRef> kr;
+      for (size_t r = 0; r < refs.size(); ++r) {
+        if (!drop[r]) {
+          kw.push_back(words[r]), kr.push_back(refs[r]);
+          continue;
+        }
+        OcrStyleLine &l = *refs[r].line;
+        uint32_t b = refs[r].b, e = refs[r].e;
+        if (r == 0 || refs[r - 1].line != refs[r].line) {  // first word: it and the spaces after it
+          while (e < l.text.size() && l.text[e] == ' ') ++e;
+          for (size_t q = r + 1; q < refs.size() && refs[q].line == refs[r].line; ++q) refs[q].b -= e - b, refs[q].e -= e - b;
+        } else {  // last word: the spaces before it and it
+          while (b > 0 && l.text[b - 1] == ' ') --b;
+        }
+        l.text.erase(b, e - b);
+        l.pos.clear();
+      }
+      words = std::move(kw);
+      refs = std::move(kr);
     }
   }
   const std::vector<WordInk> ink = probe.measure(page, words, stream);
