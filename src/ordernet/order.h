@@ -8,6 +8,7 @@
 // East Asian width, round-half-even, stable sorts); tests/ordernet_parity_test checks against
 // dumps from the Python reference.
 
+#include <cstdint>
 #include <array>
 #include <string>
 #include <vector>
@@ -21,6 +22,9 @@ inline constexpr int kClasses = 10;  // BLOCK_CLASSES
 inline constexpr std::array<const char *, kClasses> kBlockClasses = {
     "Text", "Section-Header", "Page-Header", "Page-Footer", "List-Group",
     "Table", "Caption", "Footnote", "Table-Of-Contents", "Form"};
+
+// Lines outside the main flow (page_markdown's `floats`): kept with what they belong to, never spliced into it.
+enum FloatKind : uint8_t { kFlow = 0, kFootnote = 1, kCaption = 2 };
 
 struct Line {
   std::array<float, 4> box;  // x0, y0, x1, y1 (page px)
@@ -70,6 +74,7 @@ std::vector<std::vector<int>> split_blocks(const std::vector<int> &order, const 
 // holds each line's styled Markdown (style_md.h), rendered in place of its plain text outside
 // headings and tables.
 std::string page_markdown(const std::vector<Line> &lines, const std::vector<int> &order, const Heads &h,
-                          bool keep_furniture = false, const std::vector<std::string> *md = nullptr);
+                          bool keep_furniture = false, const std::vector<std::string> *md = nullptr,
+                          const std::vector<uint8_t> *floats = nullptr);
 
 }  // namespace hp::on

@@ -803,7 +803,8 @@ std::vector<std::vector<int>> split_blocks(const std::vector<int> &order, const 
 //   Page-Header / Footer  left out unless keep_furniture
 // A block whose lines are all one formula ($...$) becomes display math, one $$...$$ per line.
 std::string page_markdown(const std::vector<Line> &lines, const std::vector<int> &order, const Heads &h,
-                          bool keep_furniture, const std::vector<std::string> *md) {
+                          bool keep_furniture, const std::vector<std::string> *md,
+                          const std::vector<uint8_t> *floats) {
   // Hyphenated words inside the page's lines (not at a line end), for join_lines.
   std::set<std::u32string> hyphenated;
   for (const Line &l : lines) {
@@ -852,7 +853,23 @@ std::string page_markdown(const std::vector<Line> &lines, const std::vector<int>
   };
   std::vector<std::vector<int>> blocks;
   std::vector<int> cls;
+  // A block mixing body and float lines (the order model grouped a footnote with the paragraph above it) is
+  // split where the lines change kind.
+  std::vector<std::vector<int>> raw_blocks;
   for (auto &blk : split_blocks(order, h)) {
+    if (!floats) {
+      raw_blocks.push_back(std::move(blk));
+      continue;
+    }
+    std::vector<int> cur;
+    for (int i : blk) {
+      if (!cur.empty() && (*floats)[static_cast<size_t>(i)] != (*floats)[static_cast<size_t>(cur.back())])
+        raw_blocks.push_back(std::move(cur)), cur.clear();
+      cur.push_back(i);
+    }
+    if (!cur.empty()) raw_blocks.push_back(std::move(cur));
+  }
+  for (auto &blk : raw_blocks) {
     const int c = block_class(h, blk);
     if (!blocks.empty()) {
       const int a = blocks.back().back(), b = blk.front();
@@ -880,6 +897,40 @@ std::string page_markdown(const std::vector<Line> &lines, const std::vector<int>
     }
     blocks.push_back(std::move(blk)), cls.push_back(c);
   }
+  // Float blocks: most of their lines are footnotes or captions (D-FINE regions).
+  // Footnotes the layout model missed: a block in the bottom third of the text whose
+  // first line starts with a note mark (a superscript digit, a dagger; '*' in smaller type).
+  float text_y0 = 1e30f, text_y1 = -1e30f;
+  std::vector<float> line_h;
+  for (const Line &l : lines) {
+    text_y0 = std::min(text_y0, l.box[1]), text_y1 = std::max(text_y1, l.box[3]);
+    line_h.push_back(l.box[3] - l.box[1]);
+  }
+  float body_h = 0;
+  if (!line_h.empty()) {
+    std::nth_element(line_h.begin(), line_h.begin() + line_h.size() / 2, line_h.end());
+    body_h = line_h[line_h.size() / 2];
+  }
+  auto marked_note = [&](const std::vector<int> &blk) {
+    const Line &f = lines[blk.front()];
+    if (f.box[1] < text_y1 - (text_y1 - text_y0) / 3) return false;
+    const std::u32string t = py::utf32(f.text);
+    const std::u32string_view v = py::strip(t);
+    if (v.empty()) return false;
+    // A superscript digit or a dagger is a note mark wherever it is; '*' only in type smaller than the body
+    // (it is also a bullet). OCR'd lines' heights do not tell the type size apart well enough for the marks.
+    static constexpr std::u32string_view kMarks = U"\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079\u2070\u2020\u2021";
+    if (kMarks.find(v.front()) != std::u32string_view::npos) return true;
+    return v.front() == U'*' && f.box[3] - f.box[1] <= 0.92f * body_h;
+  };
+  auto float_kind = [&](const std::vector<int> &blk) -> int {
+    if (!floats) return kFlow;
+    if (marked_note(blk)) return kFootnote;
+    int fn = 0, cap = 0;
+    for (int i : blk) fn += (*floats)[static_cast<size_t>(i)] == kFootnote, cap += (*floats)[static_cast<size_t>(i)] == kCaption;
+    const int n = static_cast<int>(blk.size());
+    return fn * 2 > n ? kFootnote : cap * 2 > n ? kCaption : kFlow;
+  };
   // A paragraph broken by a column (or page band) break with something else read in between: a text block that
   // does not end a sentence, and a text block within the next three that starts in lower case at the top of the
   // next column, with only short
@@ -899,7 +950,7 @@ std::string page_markdown(const std::vector<Line> &lines, const std::vector<int>
         blocks.erase(blocks.begin() + static_cast<long>(j)), cls.erase(cls.begin() + static_cast<long>(j));
         break;
       }
-      if (blocks[j].size() > 3) break;
+      if (blocks[j].size() > 3 && float_kind(blocks[j]) == kFlow) break;
     }
   }
   // A short text block of one or two lines that does not end a sentence and stands out as a heading does (wholly
@@ -947,6 +998,20 @@ std::string page_markdown(const std::vector<Line> &lines, const std::vector<int>
       for (int i : blk) bold &= wholly_bold(i), tall &= height(i) >= 1.35f * body;
       if (bold || tall) cls[k] = kSection;
     }
+  }
+  // Footnotes go to the end of the page, in their order: wherever the order model put them (the foot of a
+  // column), they would sit between a paragraph and its continuation.
+  if (floats) {
+    std::vector<std::vector<int>> body, notes;
+    std::vector<int> body_cls, notes_cls;
+    for (size_t k = 0; k < blocks.size(); ++k) {
+      const bool note = float_kind(blocks[k]) == kFootnote;
+      (note ? notes : body).push_back(std::move(blocks[k]));
+      (note ? notes_cls : body_cls).push_back(cls[k]);
+    }
+    body.insert(body.end(), std::make_move_iterator(notes.begin()), std::make_move_iterator(notes.end()));
+    body_cls.insert(body_cls.end(), notes_cls.begin(), notes_cls.end());
+    blocks = std::move(body), cls = std::move(body_cls);
   }
   std::vector<std::string> parts;
   for (size_t k = 0; k < blocks.size(); ++k) block_part(parts, blocks[k], lines, cls[k], keep_furniture, md);

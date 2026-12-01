@@ -215,7 +215,19 @@ PageOrder order_page(OrderNet &net, cudaStream_t stream, int w, int h, const std
   // Styled Markdown for the page's own lines (OrderNet and the grid rebuild saw plain text).
   std::vector<std::string> styled(in.size());
   for (int j = 0; j < n; ++j) styled[j] = src[j] >= 0 ? styled_markdown(lines[src[j]]) : in[j].text;
-  std::string md = page_markdown(in, order, heads, /*keep_furniture=*/false, &styled);
+  // Lines in Footnote / Caption regions are floats (order.h).
+  std::vector<uint8_t> floats(in.size(), kFlow);
+  for (int j = 0; j < n; ++j) {
+    if (src[j] < 0) continue;
+    for (const LayoutBox &r : layout) {
+      const bool fn = is_class(r, "Footnote"), cap = is_class(r, "Caption");
+      if ((fn || cap) && inside(lines[src[j]], r)) {
+        floats[j] = fn ? kFootnote : kCaption;
+        break;
+      }
+    }
+  }
+  std::string md = page_markdown(in, order, heads, /*keep_furniture=*/false, &styled, &floats);
   merge_adjacent_emphasis(md);
   for (const Region &r : regions) {
     if (!r.table) continue;
