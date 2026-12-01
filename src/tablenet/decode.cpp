@@ -575,6 +575,10 @@ void fold_header_wraps(std::vector<GridCell> &cells, std::vector<int> &head, int
               break;
             }
           if (above == kNone || is_number(c.text) || starts_item(c.text)) return false;
+          // hp: a wrapped header line sits in the same columns as its first line; a cell above that spans more
+          // columns is a group heading over this one ("MRI procedures" over "Voxel size" | "MRI scanner"),
+          // and folding would flatten the header's two levels into one.
+          if (cells[above].c0 != c.c0 || cells[above].c1 != c.c1) return false;
           const double line_h = std::max(c.bx[3] - c.bx[1], 1e-6);
           pairs.emplace_back(k, above);
           return c.bx[1] - cells[above].bx[3] < 0.6 * line_h &&
@@ -883,6 +887,64 @@ Grid decode_grid(const std::vector<DUnit> &units, const std::vector<int> &idx, c
     for (auto &g : merged) std::sort(g.begin(), g.end());
     cells = std::move(merged);
   }
+  // hp: a cell holding a group heading and the sub-headings under it ("Number (female)" over "MDD", or "Mean age
+  // (y)" over "MDD  HCs"). Its units fall into two vertical bands, and the upper band stands over >= 2 texts of
+  // the lower band (its own lower units, side by side, and other cells' units at that height). It is split into
+  // the heading and one cell per sub-heading, so the header keeps both levels.
+  {
+    auto ubox = [&](int i) -> const Box & { return units[idx[i]].bx; };
+    auto uh = [&](int i) { return std::max(ubox(i)[3] - ubox(i)[1], 1e-6); };
+    std::vector<std::vector<int>> out;
+    for (size_t k = 0; k < cells.size(); ++k) {
+      const auto &g = cells[k];
+      std::vector<int> srt = g;
+      std::stable_sort(srt.begin(), srt.end(), [&](int a, int b) { return ubox(a)[1] < ubox(b)[1]; });
+      std::vector<std::vector<int>> bands;
+      double y1 = -1e30;
+      for (int i : srt) {
+        if (bands.empty() || ubox(i)[1] > y1 - 0.15 * uh(i)) bands.emplace_back(), y1 = -1e30;
+        bands.back().push_back(i);
+        y1 = std::max(y1, ubox(i)[3]);
+      }
+      if (bands.size() != 2) {
+        out.push_back(g);
+        continue;
+      }
+      double ux0 = 1e30, ux1 = -1e30, ly0 = 1e30, ly1 = -1e30;
+      for (int i : bands[0]) ux0 = std::min(ux0, ubox(i)[0]), ux1 = std::max(ux1, ubox(i)[2]);
+      for (int i : bands[1]) ly0 = std::min(ly0, ubox(i)[1]), ly1 = std::max(ly1, ubox(i)[3]);
+      // the lower band's pieces: units side by side, apart by more than a line height
+      std::vector<int> low = bands[1];
+      std::stable_sort(low.begin(), low.end(), [&](int a, int b) { return ubox(a)[0] < ubox(b)[0]; });
+      std::vector<std::vector<int>> pieces;
+      double px1 = -1e30;
+      for (int i : low) {
+        if (pieces.empty() || ubox(i)[0] - px1 > uh(i)) pieces.emplace_back(), px1 = -1e30;
+        pieces.back().push_back(i);
+        px1 = std::max(px1, ubox(i)[2]);
+      }
+      int under = static_cast<int>(pieces.size());
+      for (size_t j = 0; j < cells.size(); ++j) {
+        if (j == k) continue;
+        for (int i : cells[j]) {
+          const double cx = 0.5 * (ubox(i)[0] + ubox(i)[2]), cy = 0.5 * (ubox(i)[1] + ubox(i)[3]);
+          if (cx > ux0 && cx < ux1 && cy > ly0 && cy < ly1) {
+            ++under;
+            break;
+          }
+        }
+      }
+      if (under < 2) {
+        out.push_back(g);
+        continue;
+      }
+      std::vector<int> top = bands[0];
+      std::sort(top.begin(), top.end());
+      out.push_back(top);
+      for (auto &pc : pieces) std::sort(pc.begin(), pc.end()), out.push_back(pc);
+    }
+    cells = std::move(out);
+  }
   const size_t nc = cells.size();
   std::vector<Box> cb;
   cb.reserve(nc);
@@ -931,6 +993,48 @@ Grid decode_grid(const std::vector<DUnit> &units, const std::vector<int> &idx, c
   std::stable_sort(cols.begin(), cols.end(), [&](const auto &a, const auto &b) {
     return mean_of(a, 0, 2) < mean_of(b, 0, 2);
   });
+  // hp: a row holding a two-level header. The model often groups a group heading and the sub-headings under it
+  // into one row; placed in one row they clash and their texts are joined ("Number (female) MDD HC"). Such a row is
+  // split at a horizontal line with cells wholly above it and wholly below it, where an upper cell stands over >= 2
+  // lower texts: the cells above form one row, those below the next, and cells crossing the line (a heading
+  // centred on both lines, "Study (publication year)") belong to both rows, so they span them.
+  {
+    std::vector<std::vector<int>> split;
+    for (const auto &row : rows) {
+      bool done = false;
+      for (int cut_c : row) {
+        const double y = cb[cut_c][3];  // candidate line: the bottom of a cell
+        std::vector<int> above, below, both;
+        for (int c : row) {
+          const double h = std::max(cb[c][3] - cb[c][1], 1e-6);
+          if (cb[c][3] <= y + 0.1 * h) above.push_back(c);
+          else if (cb[c][1] >= y - 0.1 * h) below.push_back(c);
+          else both.push_back(c);
+        }
+        if (above.empty() || below.empty()) continue;
+        bool group = false;
+        for (int u : above) {
+          int under = 0;
+          for (int d : below)
+            for (int i : cells[d]) {
+              const Box &ub = units[idx[i]].bx;
+              const double cx = 0.5 * (ub[0] + ub[2]);
+              under += cx > cb[u][0] && cx < cb[u][2];
+            }
+          group |= under >= 2;
+        }
+        if (!group) continue;
+        std::vector<int> r0 = above, r1 = below;
+        r0.insert(r0.end(), both.begin(), both.end());
+        r1.insert(r1.end(), both.begin(), both.end());
+        split.push_back(r0), split.push_back(r1);
+        done = true;
+        break;
+      }
+      if (!done) split.push_back(row);
+    }
+    rows = std::move(split);
+  }
   std::vector<std::vector<int>> r_in(nc), c_in(nc);
   for (size_t k = 0; k < rows.size(); ++k)
     for (int c : rows[k]) r_in[c].push_back(static_cast<int>(k));
