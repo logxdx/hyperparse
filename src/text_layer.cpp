@@ -818,14 +818,11 @@ PageText extract_page_text(void *doc, int page_index) {
   bool cur_slant = false;
   // Items break where a character's decoration changes, so a struck or underlined word becomes its own item. The
   // decoration used for breaking is per character from a pre-pass; lines through or under text count only on runs of
-  // at least 3 characters
-  // (spaces between them do not end a run): a stray letter that touches a line of a drawing or form does not
-  // split its text (an Omni plan sheet lost two sentences into a table that way). When over a fifth of the
-  // page's characters sit on a line, lines through or under text stay per item and do not break (highlights do).
+  // at least 3 characters (spaces between them do not end a run): a stray letter that touches a line of a drawing
+  // or form does not split its text (an Omni plan sheet lost two sentences into a table that way).
   std::vector<int> brk_deco(static_cast<size_t>(std::max(n, 0)), 0);
-  bool deco_breaks = !segs.empty() || !marks.empty();
+  const bool deco_breaks = !segs.empty() || !marks.empty();
   if (deco_breaks) {
-    int on = 0, all = 0;
     std::vector<int> idx;  // chars with a box, in order
     for (int i = 0; i < n; ++i) {
       if (is_space(FPDFText_GetUnicode(tp, i))) continue;
@@ -835,11 +832,11 @@ PageText extract_page_text(void *doc, int page_index) {
       if (b.h() < 0.5f || b.w() <= 0) continue;
       brk_deco[i] = deco(b);
       idx.push_back(i);
-      ++all, on += (brk_deco[i] & 3) != 0;
     }
-    // Too many characters on lines: only highlights still break.
-    if (all == 0 || on > all / 5)
-      for (int &d : brk_deco) d &= 4;
+    // A drawing (plan sheets: 220-530 line segments, 0.12-0.17 per character; struck or underlined text pages of
+    // ParseBench-2: <= 80, <= 0.09) has lines under and through its text everywhere: none of them break items there.
+    if (segs.size() > 150 && static_cast<double>(segs.size()) > 0.1 * static_cast<double>(idx.size()))
+      for (const int i : idx) brk_deco[i] &= 4;
     for (size_t k = 0; k < idx.size();) {
       size_t e = k;
       while (e < idx.size() && brk_deco[idx[e]] == brk_deco[idx[k]]) ++e;
