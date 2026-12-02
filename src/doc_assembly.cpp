@@ -83,6 +83,14 @@ bool structural(std::string_view b) {
          b.starts_with("$$") || b.starts_with("<!--");
 }
 
+// An element, never furniture: an image / table crop link, a table, a display formula. With digits masked, the
+// links of figure-only pages ("![picture](p40-picture-1.png)") all read alike and were dropped as a running header
+// (28 of 37 figures of a 62-page report lost from the Markdown).
+bool element_block(std::string_view b) {
+  b = trim(b);
+  return b.starts_with("![") || b.starts_with("<table") || b.starts_with("$$") || b.starts_with("|");
+}
+
 bool ends_sentence(std::string_view b) {
   b = trim(b);
   while (!b.empty() && (b.back() == '*' || b.back() == '_' || b.back() == '>' )) {
@@ -127,14 +135,14 @@ DocAssemblyStats assemble_document(std::vector<std::string> &pages) {
     for (const Page &p : pg) {
       std::set<std::string> seen;
       for (size_t i : edges(p))
-        if (p.body[i].size() <= 120) seen.insert(key(p.body[i]));
+        if (p.body[i].size() <= 120 && !element_block(p.body[i])) seen.insert(key(p.body[i]));
       for (const std::string &k : seen)
         if (k.size() >= 3) ++count[k];
     }
     for (Page &p : pg) {
       std::vector<char> drop(p.body.size(), 0);
       for (size_t i : edges(p)) {
-        if (p.body[i].size() > 120) continue;
+        if (p.body[i].size() > 120 || element_block(p.body[i])) continue;
         const auto it = count.find(key(p.body[i]));
         if (it != count.end() && it->second >= 3 && it->second * 10 >= n * 4) drop[i] = 1;
       }
