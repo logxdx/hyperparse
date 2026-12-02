@@ -172,6 +172,7 @@ add_library(hp_core STATIC
   src/page_pipeline.cpp
   src/page_json.cpp
   src/extract.cpp
+  src/crops.cpp
   src/engine_build.cpp
   src/model_store.cpp
   src/engine.cpp)

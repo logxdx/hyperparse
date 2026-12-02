@@ -23,6 +23,7 @@
 #include <unistd.h>
 
 #include "assemble.h"
+#include "crops.h"
 #include "multi_resize.h"
 #include "ocr_stage.h"
 #include "orient.h"
@@ -175,14 +176,11 @@ void copy_extract_crops(const uint8_t *page, bool dev, int w, int h, ExtractMask
   for (size_t i = 0; i < boxes.size(); ++i) {
     const auto &b = boxes[i];
     if (!(mask >> b.cls & 1u)) continue;
-    // A margin of 1% of the page width around the box: D-FINE's boxes are often a little tight, and a crop
-    // that clips a row, an axis label or a subscript is worse for a reader than one with a sliver of
-    // neighbour (OmniDocBench crops holding >= 97% of the element: tables 96.5 -> 99.5%, figures 90.6 ->
-    // 98.5%, display formulas 76.2 -> 93.0%).
-    const float pad = std::max(4.f, 0.01f * static_cast<float>(w));
-    const int x0 = std::clamp(static_cast<int>(b.x0 - pad), 0, w - 1), y0 = std::clamp(static_cast<int>(b.y0 - pad), 0, h - 1);
-    const int x1 = std::clamp(static_cast<int>(std::ceil(b.x1 + pad)), x0 + 1, w);
-    const int y1 = std::clamp(static_cast<int>(std::ceil(b.y1 + pad)), y0 + 1, h);
+    // A margin of 1% of the page width, stopping at the neighbouring regions (crops.h).
+    const Box4 c = margin_box(boxes, i, std::max(4.f, 0.01f * static_cast<float>(w)), w, h);
+    const int x0 = std::clamp(static_cast<int>(c[0]), 0, w - 1), y0 = std::clamp(static_cast<int>(c[1]), 0, h - 1);
+    const int x1 = std::clamp(static_cast<int>(std::ceil(c[2])), x0 + 1, w);
+    const int y1 = std::clamp(static_cast<int>(std::ceil(c[3])), y0 + 1, h);
     const size_t row = static_cast<size_t>(x1 - x0) * 3;
     std::vector<uint8_t> px(row * (y1 - y0));
     const uint8_t *src = page + (static_cast<size_t>(y0) * w + x0) * 3;
