@@ -176,8 +176,11 @@ void copy_extract_crops(const uint8_t *page, bool dev, int w, int h, ExtractMask
   for (size_t i = 0; i < boxes.size(); ++i) {
     const auto &b = boxes[i];
     if (!(mask >> b.cls & 1u)) continue;
-    // A margin of 1% of the page width, stopping at the neighbouring regions (crops.h).
-    const Box4 c = margin_box(boxes, i, std::max(4.f, 0.01f * static_cast<float>(w)), w, h);
+    // The area the crop may take once the text is known (crops.h): a table's / figure's with the boxes its
+    // caption and notes may be in; trimmed after assembly. Other classes: the box with its margin.
+    const bool captioned = is_image_class(b.cls) || kDfineLabels[b.cls] == "Table";
+    const Box4 c = captioned ? caption_search_box(boxes, i, w, h)
+                             : margin_box(boxes, i, std::max(4.f, 0.01f * static_cast<float>(w)), w, h);
     const int x0 = std::clamp(static_cast<int>(c[0]), 0, w - 1), y0 = std::clamp(static_cast<int>(c[1]), 0, h - 1);
     const int x1 = std::clamp(static_cast<int>(std::ceil(c[2])), x0 + 1, w);
     const int y1 = std::clamp(static_cast<int>(std::ceil(c[3])), y0 + 1, h);
@@ -1129,6 +1132,7 @@ class PagePipeline::Impl {
       // Extracted regions: PNG per crop, named p<page>-<kind>-<n>.png; the image classes become
       // Markdown links where they stand.
       std::vector<ImageLink> links;
+      std::vector<size_t> ext_of;  // r.images[j] -> its pixels in w.ext_px (encoded after assembly)
       if (!w.ext_px.empty()) {
         std::vector<int> n_kind(kDfineLabels.size(), 0);
         std::vector<size_t> by_pos(w.ext_px.size());  // numbered top to bottom, then left to right
@@ -1138,17 +1142,15 @@ class PagePipeline::Impl {
           return p.y0 != q.y0 ? p.y0 < q.y0 : p.x0 < q.x0;
         });
         for (const size_t k : by_pos) {
-          const auto [li, cw, ch, cx0, cy0] = w.ext_meta[k];
+          const int li = w.ext_meta[k][0];
           const LayoutBox &b = r.layout[li];
-          ExtractedImage im{li, b.cls, static_cast<float>(cx0), static_cast<float>(cy0), static_cast<float>(cx0 + cw),
-                            static_cast<float>(cy0 + ch), cw, ch, {}, {}};
+          ExtractedImage im{li, b.cls, 0, 0, 0, 0, 0, 0, {}, {}};
           im.name = "p" + std::to_string(r.page + 1) + "-" + extract_kind(b.cls) + "-" + std::to_string(++n_kind[b.cls]) + ".png";
-          im.png = encode_png_bgr(w.ext_px[k].data(), cw, ch, static_cast<size_t>(cw) * 3);
           if (is_image_class(b.cls) || kDfineLabels[b.cls] == "Table")
             links.push_back({li, d.extract_prefix + im.name, extract_kind(b.cls)});
           r.images.push_back(std::move(im));
+          ext_of.push_back(k);
         }
-        w.ext_px.clear();
       }
       const auto t = Clock::now();
       AssembledPage page = assemble_page(r.page, r.width, r.height, r.layout, w.items, merge_into_lines(w.items, &r.layout),
@@ -1162,6 +1164,51 @@ class PagePipeline::Impl {
       r.reading_order = std::move(page.order);
       r.lines = std::move(page.lines);
       st.lines += static_cast<int>(r.lines.size());
+      // Captions and notes of the tables and figures (crops.h), from the layout and the page's lines.
+      {
+        std::vector<std::string> box_text(r.layout.size());
+        std::vector<std::vector<std::pair<float, int>>> in_box(r.layout.size());
+        for (size_t j = 0; j < r.lines.size(); ++j) {
+          const PageLine &l = r.lines[j];
+          const float cx = 0.5f * (l.x0 + l.x1), cy = 0.5f * (l.y0 + l.y1);
+          for (size_t k = 0; k < r.layout.size(); ++k) {
+            const LayoutBox &b = r.layout[k];
+            if (cx >= b.x0 && cx <= b.x1 && cy >= b.y0 && cy <= b.y1) in_box[k].push_back({l.y0 * 4096.f + l.x0, static_cast<int>(j)});
+          }
+        }
+        for (size_t k = 0; k < r.layout.size(); ++k) {
+          std::ranges::sort(in_box[k]);
+          for (const auto &[key, j] : in_box[k]) box_text[k] += (box_text[k].empty() ? "" : " ") + r.lines[j].text;
+        }
+        for (size_t k = 0; k < r.layout.size(); ++k)
+          if (is_image_class(r.layout[k].cls) || kDfineLabels[r.layout[k].cls] == "Table") {
+            ElementLinks el = link_captions(r.layout, k, box_text, r.width, r.height);
+            if (!el.captions.empty() || !el.notes.empty()) r.element_links.push_back(std::move(el));
+          }
+      }
+      // Crops: the element with its margin (and its caption / notes), cut from the copied area and encoded.
+      for (size_t j = 0; j < r.images.size(); ++j) {
+        ExtractedImage &im = r.images[j];
+        const auto [li, cw, ch, cx0, cy0] = w.ext_meta[ext_of[j]];
+        Box4 c = margin_box(r.layout, static_cast<size_t>(li), std::max(4.f, 0.01f * static_cast<float>(r.width)), r.width, r.height);
+        for (const ElementLinks &el : r.element_links) {
+          if (el.element != li) continue;
+          for (const std::vector<int> *v : {&el.captions, &el.notes})
+            for (int q : *v) {
+              const LayoutBox &o = r.layout[q];
+              c = {std::min(c[0], o.x0 - 4), std::min(c[1], o.y0 - 4), std::max(c[2], o.x1 + 4), std::max(c[3], o.y1 + 4)};
+            }
+        }
+        // Within the copied area (caption_search_box), in its pixel grid.
+        const int x0 = std::clamp(static_cast<int>(c[0]), cx0, cx0 + cw - 1), y0 = std::clamp(static_cast<int>(c[1]), cy0, cy0 + ch - 1);
+        const int x1 = std::clamp(static_cast<int>(std::ceil(c[2])), x0 + 1, cx0 + cw);
+        const int y1 = std::clamp(static_cast<int>(std::ceil(c[3])), y0 + 1, cy0 + ch);
+        const uint8_t *src = w.ext_px[ext_of[j]].data() + (static_cast<size_t>(y0 - cy0) * cw + (x0 - cx0)) * 3;
+        im.x0 = static_cast<float>(x0), im.y0 = static_cast<float>(y0), im.x1 = static_cast<float>(x1), im.y1 = static_cast<float>(y1);
+        im.w = x1 - x0, im.h = y1 - y0;
+        im.png = encode_png_bgr(src, im.w, im.h, static_cast<size_t>(cw) * 3);
+      }
+      w.ext_px.clear();
       if (w.rot) {
         const float W0 = static_cast<float>(w.w0), H0 = static_cast<float>(w.h0);
         for (LayoutBox &b : r.layout) box_to_original(b.x0, b.y0, b.x1, b.y1, w.rot, W0, H0);

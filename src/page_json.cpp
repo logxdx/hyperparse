@@ -51,6 +51,12 @@ nlohmann::json page_to_json(const PageResult &p, bool with_markdown, bool image_
     }
     j["images"] = std::move(images);
   }
+  if (!p.element_links.empty()) {  // TEMP until the element manifest: captions / notes per table and figure
+    nlohmann::json ls = nlohmann::json::array();
+    for (const ElementLinks &el : p.element_links)
+      ls.push_back({{"layout", el.element}, {"captions", el.captions}, {"notes", el.notes}});
+    j["links"] = std::move(ls);
+  }
   if (with_markdown) j["markdown"] = p.markdown;
   return j;
 }

@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "assemble.h"
+#include "crops.h"
 #include "dfine_layout.h"
 #include "extract.h"
 #include "text_layer.h"
@@ -100,6 +101,7 @@ struct PageResult {
   std::vector<int> reading_order;    // indices into `lines`
   std::vector<PageTable> tables;    // grids found in Table layout regions
   std::vector<ExtractedImage> images;  // ParseOptions::extract
+  std::vector<ElementLinks> element_links;  // captions / notes of tables and figures (crops.h)
   std::string markdown;
 
   int det_boxes = 0, rec_boxes = 0;
