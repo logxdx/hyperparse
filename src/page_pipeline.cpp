@@ -834,6 +834,7 @@ class PagePipeline::Impl {
     st.script_lines += ocr.script_lines;
     st.script_reads += ocr.script_reads;
     st.script_replaced += ocr.script_replaced;
+    st.stray_cjk_lines += ocr.stray_cjk_lines;
     st.small_print_pages += ocr.small_print;
     st.script_ms += ocr.script_ms;
     if (region_det) {

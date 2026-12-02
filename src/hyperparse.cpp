@@ -186,7 +186,7 @@ void print_stats(const hp::ParseStats &s, int assembly_threads) {
                "  formulas: %d recognised in %d batches, %.1f ms each on the formula thread (%d decode step launches)\n"
                "  tables: %d pages with Table regions, %d tables (%d from the cell detector), %.1f ms per page on the assembly threads\n"
                "  reading order: OrderNet on %d pages, %.1f ms per page on the assembly threads (with Markdown)\n"
-               "  scripts: %d OCR lines classified, %d read by Indra OCR, %d replaced; %.1f ms per OCR page; small print: %d pages\n"
+               "  scripts: %d OCR lines classified, %d read by Indra OCR, %d replaced, %d stray-CJK lines read again; %.1f ms per OCR page; small print: %d pages\n"
                "  bound: GPU thread waited %.0f ms for renders (%.0f%% of wall); formula thread busy %.0f ms (%.0f%%); "
                "%d assembly threads busy %.0f ms (%.0f%% of their time); drain after the GPU thread %.0f ms\n",
                s.pages, parse_ms, s.pages * 1000.0 / std::max(parse_ms, 1e-3), s.failed,
@@ -197,7 +197,7 @@ void print_stats(const hp::ParseStats &s, int assembly_threads) {
                s.direct_rec_boxes, s.formulas, s.formula_batches, s.formulas ? s.formula_ms / s.formulas : 0.0,
                s.formula_steps, s.table_pages, s.model_tables, s.cell_tables, s.table_pages ? s.table_ms / s.table_pages : 0.0,
                s.order_pages, s.order_pages ? s.order_ms / s.order_pages : 0.0, s.script_lines, s.script_reads,
-               s.script_replaced, per_ocr(s.script_ms), s.small_print_pages, s.render_wait_ms,
+               s.script_replaced, s.stray_cjk_lines, per_ocr(s.script_ms), s.small_print_pages, s.render_wait_ms,
                100 * s.render_wait_ms / std::max(parse_ms, 1e-3), s.formula_busy_ms,
                100 * s.formula_busy_ms / std::max(parse_ms, 1e-3), assembly_threads, s.assembly_busy_ms,
                100 * s.assembly_busy_ms / std::max(parse_ms * assembly_threads, 1e-3), s.drain_ms);

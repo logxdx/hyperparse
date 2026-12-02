@@ -128,6 +128,7 @@ struct ParseStats {
 
   int lines = 0, det_boxes = 0, rec_boxes = 0, direct_rec_boxes = 0;
   int script_lines = 0, script_reads = 0, script_replaced = 0;  // script router (script_router.h)
+  int stray_cjk_lines = 0;  // OCR lines read again without CJK on mostly non-CJK pages (ocr_stage.cpp)
   int small_print_pages = 0;  // pages read with the small-print tier (ModelConfig::fine_tier)
   int region_det_pages = 0;
   double region_det_canvas_px = 0;

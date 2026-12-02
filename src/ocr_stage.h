@@ -41,6 +41,7 @@ struct OcrPageResult {
   double canvas_px = 0;      // region det canvas area
   double det_ms = 0, rec_ms = 0;  // GPU-thread time in the det and rec phases (launch + wait)
   int script_lines = 0, script_reads = 0, script_replaced = 0;  // script router (script_router.h)
+  int stray_cjk_lines = 0;  // lines read again without CJK on a mostly non-CJK page (finish_ocr)
   bool small_print = false;  // read with the small-print tier (ModelConfig::fine_tier)
   double script_ms = 0;
 };

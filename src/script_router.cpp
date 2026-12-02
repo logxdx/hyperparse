@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <map>
 #include <numeric>
 #include <sstream>
 #include <stdexcept>
@@ -13,6 +14,7 @@
 
 #include "core/common/cuda/cuda_check.h"
 #include "engine_build.h"
+#include "script.h"
 
 namespace hp {
 namespace {
@@ -23,6 +25,11 @@ constexpr float kRouteSure = 0.95f;          // indra pipeline.ROUTE_SURE
 constexpr float kMinConf = 0.5f;             // indra pipeline.MIN_CONF: a reading under it is empty
 constexpr float kBaseGate = 0.95f;           // hp lines under this confidence are also read by Indra's base
 constexpr int kSample = 8;  // reads per recognizer and page before the rest are read only if one is foreign
+// A script group / script with this share of a page's line width and at least this many lines is one of the page's
+// own; the rest is overruled by the majority. One line is not enough: a sideways axis label read as Hebrew on a
+// figure page, whose other lines are tick numbers (no script), passed the share alone.
+constexpr double kPageShare = 0.25;
+constexpr int kPageLines = 3;
 constexpr int kGroupBase = 0, kGroupCjk = 1, kGroupRtl = 2, kGroupWorld = 3;
 constexpr const char *kGroupNames[ScriptRouter::kGroups] = {"base", "cjk", "rtl", "world"};
 
@@ -280,12 +287,34 @@ ScriptRouteStats ScriptRouter::route(const hp::core::GpuImage &page, const std::
     }
   }
   st.lines = static_cast<int>(n);
+  // Page vote: the page's group is the one holding most of its line width, and every line takes it. A per-line
+  // group put smudged table cells and sideways axis labels of an English scan through the Hebrew / CJK
+  // recognizers ("NI כאטאפ3 וא סואא3"); a page is in one script, and the odd line the classifier calls
+  // otherwise is far more often a misread than a quotation.
+  // A group holding at least kPageShare of the width is a page script too (a bilingual page: Kannada next to
+  // Marathi); smaller ones are overruled (pure majority turned a Kannada + Devanagari report's Marathi into junk).
+  {
+    std::array<double, kGroups> mass{};
+    std::array<int, kGroups> count{};
+    double total = 0;
+    for (size_t i = 0; i < n; ++i) {
+      const auto g = static_cast<size_t>(group[i]);
+      mass[g] += bb[i][2] - bb[i][0], total += bb[i][2] - bb[i][0], ++count[g];
+    }
+    const int page_group = static_cast<int>(std::max_element(mass.begin(), mass.end()) - mass.begin());
+    for (size_t i = 0; i < n; ++i) {
+      const auto g = static_cast<size_t>(group[i]);
+      if (mass[g] < kPageShare * total || count[g] < kPageLines) group[i] = page_group;
+    }
+  }
+  // (CJK misreads in Latin lines - "19号2" - are read again without CJK before the router: ocr_stage.cpp.)
   // Readings: Indra's base for base lines hp is unsure of (or the classifier is), the group recognizers for
   // cjk / rtl / world lines; a line read twice keeps the more confident reading (the first on a tie).
   std::vector<std::vector<int>> sel(kGroups);
   for (size_t i = 0; i < n; ++i) {
     const int g = group[i];
-    if ((g == kGroupBase || !sure[i]) && (texts[i].second < kBaseGate || !sure[i])) sel[kGroupBase].push_back(static_cast<int>(i));
+    if ((g == kGroupBase || !sure[i]) && (texts[i].second < kBaseGate || !sure[i]))
+      sel[kGroupBase].push_back(static_cast<int>(i));
     if (g != kGroupBase) sel[static_cast<size_t>(g)].push_back(static_cast<int>(i));
   }
   std::vector<std::pair<std::string, float>> best(n, {std::string(), -1.f});
@@ -318,12 +347,37 @@ ScriptRouteStats ScriptRouter::route(const hp::core::GpuImage &page, const std::
     if (read_into(g, std::vector<int>(idx.begin(), idx.begin() + kSample)))
       read_into(g, std::vector<int>(idx.begin() + kSample, idx.end()));
   }
+  std::vector<std::pair<std::string, float>> was(n);
+  std::vector<char> replaced(n, 0);
   for (size_t i = 0; i < n; ++i) {
     std::string &t = best[i].first;
     if (t.empty()) continue;
     if (has_rtl(t)) t = rtl_flip(t);  // the recognizers write right-to-left text in visual order
-    if (!foreign_script(t) || t == texts[i].first) continue;
+    if (t == texts[i].first) continue;
+    if (!foreign_script(t)) continue;
+    was[i] = std::move(texts[i]);
     texts[i] = {std::move(t), best[i].second};
+    replaced[i] = 1;
+  }
+  // Script vote over the page's final lines (by width): a replacement in another script than the page's goes
+  // back to hp's reading. The base group holds Latin, Greek, Cyrillic and Indic, so the group vote alone lets a
+  // Cyrillic misread of a smudged line stand on an English page.
+  std::map<std::string, std::pair<double, int>> mass;  // script -> (width, lines)
+  double total = 0;
+  for (size_t i = 0; i < n; ++i) {
+    const std::string s = main_script(texts[i].first);
+    if (s.empty() || s == "COMMON") continue;
+    auto &m = mass[s];
+    m.first += bb[i][2] - bb[i][0], ++m.second, total += bb[i][2] - bb[i][0];
+  }
+  for (size_t i = 0; i < n; ++i) {
+    if (!replaced[i]) continue;
+    const std::string s = main_script(texts[i].first);
+    const auto it = mass.find(s);
+    if (it != mass.end() && (it->second.first < kPageShare * total || it->second.second < kPageLines)) {
+      texts[i] = std::move(was[i]);
+      continue;
+    }
     ++st.replaced;
   }
   return st;

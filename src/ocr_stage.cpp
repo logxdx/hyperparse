@@ -25,6 +25,8 @@ constexpr float kMinRecConfidence = 0.1f;
 // OCR regions, scans) always keeps the full dictionary, so CJK in a figure of
 // an English page is still read.
 constexpr int kMinCharsForScript = 100;
+// OCR lines with at most this many CJK characters on a mostly non-CJK page are read again without CJK (finish_ocr).
+constexpr int kMaxStrayCjk = 3;
 
 bool non_cjk_page(const PageText &pt) {
   int chars = 0;
@@ -237,6 +239,41 @@ OcrPageResult finish_ocr(ModelSet &m, OcrJob &job) {
     }
   }
   OcrPageResult out = std::move(job.out);
+  // Page vote (script.h): when most of the page's recognised letters are not CJK, a line with a few CJK characters
+  // holds misread glyphs - PP-OCRv6's dictionary is 86% CJK, so a '=' reads as 二, '+' as 十, a smudged '.' as 号
+  // ("19号2" in a table of an English scan). Such lines (at most kMaxStrayCjk CJK characters; a real CJK passage
+  // on the page is longer) are read again without the CJK classes, as text-layer pages already are.
+  {
+    int cjk = 0, other = 0;
+    for (const auto &t : texts)
+      for (size_t k = 0; k < t.first.size();) {
+        const char32_t c = next_codepoint(t.first, k);
+        if (is_cjk(c)) ++cjk;
+        else if ((c >= U'0' && c <= U'9') || (c >= U'A' && c <= U'Z') || (c >= U'a' && c <= U'z') || c >= 0xC0) ++other;
+      }
+    if (other > cjk) {
+      const hp::core::GpuImage img{const_cast<uint8_t *>(job.page), static_cast<size_t>(job.g.w) * 3, job.g.h, job.g.w};
+      for (const bool fine : {false, true}) {
+        if (fine && !m.has_fine_rec()) continue;
+        std::vector<size_t> sel;
+        std::vector<hp::core::Box> boxes;
+        for (const size_t i : fine ? job.fine_idx : job.main_idx) {
+          int n = 0;
+          for (size_t k = 0; k < texts[i].first.size();) n += is_cjk(next_codepoint(texts[i].first, k));
+          if (n >= 1 && n <= kMaxStrayCjk) sel.push_back(i), boxes.push_back(job.keep[i]);
+        }
+        if (boxes.empty()) continue;
+        TextRecognizer &rec = fine ? m.fine_rec() : m.rec();
+        auto t = rec.run(img, boxes, m.ocr_stream(), /*no_cjk=*/true);
+        auto p = rec.take_positions();
+        for (size_t k = 0; k < sel.size() && k < t.size(); ++k) {
+          texts[sel[k]] = std::move(t[k]);
+          if (k < p.size()) pos[sel[k]] = std::move(p[k]);
+        }
+        out.stray_cjk_lines += static_cast<int>(sel.size());
+      }
+    }
+  }
   out.rec_ms += ms_since(t_rec);
   // Lines in scripts hp's recognizer does not read are read again by Indra's (script_router.h).
   std::vector<std::string> before;  // lines the router read again lose their positions
