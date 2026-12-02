@@ -102,6 +102,8 @@ struct PageResult {
   std::vector<PageTable> tables;    // grids found in Table layout regions
   std::vector<ExtractedImage> images;  // ParseOptions::extract
   std::vector<ElementLinks> element_links;  // captions / notes of tables and figures (crops.h)
+  std::vector<std::string> box_text;        // per layout box: its lines' text, top to bottom
+  std::vector<int> element_order;           // per layout box: its place in the reading order (0 = first)
   std::string markdown;
 
   int det_boxes = 0, rec_boxes = 0;

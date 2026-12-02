@@ -13,6 +13,13 @@ namespace hp {
 // as "png_base64" (the server: no files). Failed pages (!p.ok) give {"page", "error"} only.
 nlohmann::json page_to_json(const PageResult &p, bool with_markdown, bool image_data = false);
 
+// The page's element manifest ("elements" in page_to_json): one entry per layout region, in reading order -
+// {id (its index in "layout"), kind (heading, text, table, figure, formula, caption, footnote, code, page_header,
+// page_footer, stamp, chemical_structure), cls (D-FINE class), score, bbox (page px), text (its lines),
+// table_html / table_markdown, latex, crop {file, bbox} when extracted, captions / notes (ids) of a table or
+// figure, caption_of / note_of (ids: panels can share a caption) of a caption or note}.
+nlohmann::json elements_json(const PageResult &p);
+
 // Document totals: pages, failures, routes and the timing sums.
 nlohmann::json stats_to_json(const ParseStats &s);
 

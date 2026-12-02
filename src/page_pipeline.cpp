@@ -1185,6 +1185,38 @@ class PagePipeline::Impl {
             ElementLinks el = link_captions(r.layout, k, box_text, r.width, r.height);
             if (!el.captions.empty() || !el.notes.empty()) r.element_links.push_back(std::move(el));
           }
+        // Each region's place in the reading order: its first line's; a region without lines (a picture) goes
+        // before the first line below it that it overlaps horizontally (else after everything); a region
+        // holding another comes first.
+        std::vector<int> rank(r.lines.size(), std::numeric_limits<int>::max());
+        for (size_t p = 0; p < r.reading_order.size(); ++p)
+          if (r.reading_order[p] >= 0 && r.reading_order[p] < static_cast<int>(rank.size())) rank[r.reading_order[p]] = static_cast<int>(p);
+        std::vector<double> key(r.layout.size(), std::numeric_limits<double>::infinity());
+        for (size_t k = 0; k < r.layout.size(); ++k)
+          for (const auto &[y, j] : in_box[k])
+            if (rank[j] != std::numeric_limits<int>::max()) key[k] = std::min(key[k], static_cast<double>(rank[j]));
+        for (size_t k = 0; k < r.layout.size(); ++k) {
+          if (key[k] != std::numeric_limits<double>::infinity()) continue;
+          const LayoutBox &b = r.layout[k];
+          double best = static_cast<double>(r.reading_order.size()) + 0.5;
+          for (size_t j = 0; j < r.lines.size(); ++j) {
+            const PageLine &l = r.lines[j];
+            if (rank[j] == std::numeric_limits<int>::max() || 0.5f * (l.y0 + l.y1) <= b.y1 || std::min(l.x1, b.x1) <= std::max(l.x0, b.x0)) continue;
+            best = std::min(best, rank[j] - 0.5);
+          }
+          key[k] = best;
+        }
+        std::vector<int> idx(r.layout.size());
+        for (size_t k = 0; k < idx.size(); ++k) idx[k] = static_cast<int>(k);
+        auto area_of = [&](int k) { return (r.layout[k].x1 - r.layout[k].x0) * (r.layout[k].y1 - r.layout[k].y0); };
+        std::ranges::stable_sort(idx, [&](int a, int b) {
+          if (key[a] != key[b]) return key[a] < key[b];
+          if (r.layout[a].y0 != r.layout[b].y0) return r.layout[a].y0 < r.layout[b].y0;
+          return area_of(a) > area_of(b);
+        });
+        r.element_order.assign(r.layout.size(), 0);
+        for (size_t p = 0; p < idx.size(); ++p) r.element_order[idx[p]] = static_cast<int>(p);
+        r.box_text = std::move(box_text);
       }
       // Crops: the element with its margin (and its caption / notes), cut from the copied area and encoded.
       for (size_t j = 0; j < r.images.size(); ++j) {
