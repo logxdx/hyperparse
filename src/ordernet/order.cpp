@@ -27,6 +27,21 @@
 namespace hp::on {
 namespace {
 
+// page.cpp's region lines: a placeholder ("TBLHOLD0X", "TLNKHOLD0X", "IMGHOLD0X") that the region's table or
+// image replaces, or a display formula ("$...$"). Never a heading: its height is the region's, and the
+// placeholder is all capitals (a promoted one printed a bare "#" before the table).
+bool is_region_line(std::string_view t) {
+  while (!t.empty() && t.back() == ' ') t.remove_suffix(1);
+  if (t.size() >= 2 && t.front() == '$' && t.back() == '$') return true;
+  const size_t h = t.find("HOLD");
+  if (h == std::string_view::npos || h == 0 || h + 5 >= t.size() ||t.back() != 'X') return false;
+  for (size_t i = 0; i < h; ++i)
+    if (t[i] < 'A' || t[i] > 'Z') return false;
+  for (size_t i = h + 4; i + 1 < t.size(); ++i)
+    if (t[i] < '0' || t[i] > '9') return false;
+  return true;
+}
+
 using Box = std::array<float, 4>;
 constexpr double kInf = std::numeric_limits<double>::infinity();
 
@@ -971,6 +986,7 @@ std::string page_markdown(const std::vector<Line> &lines, const std::vector<int>
       if (cls[k] != 0 || blk.size() > 2 || ends_sentence(blk.back())) continue;
       std::string text;
       for (int i : blk) text += lines[i].text + " ";
+      if (blk.size() == 1 && is_region_line(lines[blk[0]].text)) continue;  // a table / image / formula stands there
       int words = 0, letters = 0;
       bool in_word = false;
       for (const char ch : text) {

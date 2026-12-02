@@ -45,8 +45,8 @@ std::string strip_ascii_ws(std::string s) {
 
 // Lower-cased words (runs of ASCII alphanumerics and non-ASCII bytes) of `s`; with html, text
 // inside <...> tags is skipped.
-std::set<std::string> words_of(const std::string &s, bool html) {
-  std::set<std::string> out;
+std::vector<std::string> words_of(const std::string &s, bool html) {
+  std::vector<std::string> out;
   std::string cur;
   bool tag = false;
   for (const char ch : s) {
@@ -57,10 +57,22 @@ std::set<std::string> words_of(const std::string &s, bool html) {
       continue;
     }
     if (html && c == '>') tag = false;
-    if (!cur.empty()) out.insert(std::move(cur)), cur.clear();
+    if (!cur.empty()) out.push_back(std::move(cur)), cur.clear();
   }
-  if (!cur.empty()) out.insert(std::move(cur));
+  if (!cur.empty()) out.push_back(std::move(cur));
   return out;
+}
+
+// How many of `line`'s words the table holds in the line's order (longest common subsequence): a line the
+// table read has its words in sequence there; a line whose words only turn up scattered over other cells
+// ("Wettable Powder Formulation of 40 % Methomyl" against "... Methomyl ... powder") does not.
+size_t in_order_hits(const std::vector<std::string> &line, const std::vector<std::string> &table) {
+  std::vector<size_t> prev(line.size() + 1, 0), cur(line.size() + 1, 0);
+  for (const std::string &t : table) {
+    for (size_t j = 1; j <= line.size(); ++j) cur[j] = line[j - 1] == t ? prev[j - 1] + 1 : std::max(prev[j], cur[j - 1]);
+    std::swap(prev, cur);
+  }
+  return prev[line.size()];
 }
 
 // Lines of `idx` top to bottom, left to right.
@@ -129,14 +141,12 @@ PageOrder order_page(OrderNet &net, cudaStream_t stream, int w, int h, const std
       if (li == t.layout_index) payload = md + "\n\n" + payload;  // the extracted crop, then the table
     // A line of the region the table does not contain (LayoutNet left out a header row, or put
     // together only part of the box) stays a page line instead of being lost with the region:
-    // under half of its words appear in the table.
-    const std::set<std::string> in_table = words_of(payload, /*html=*/true);
+    // under half of its words appear in the table, in the line's order.
+    const std::vector<std::string> in_table = words_of(payload, /*html=*/true);
     std::erase_if(m, [&](int i) {
-      const std::set<std::string> w = words_of(lines[i].text, false);
+      const std::vector<std::string> w = words_of(lines[i].text, false);
       if (w.empty()) return false;
-      size_t hit = 0;
-      for (const auto &x : w) hit += in_table.count(x);
-      if (hit * 2 >= w.size()) return false;
+      if (in_order_hits(w, in_table) * 2 >= w.size()) return false;
       dropped[i] = 0;
       return true;
     });

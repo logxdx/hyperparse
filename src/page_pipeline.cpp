@@ -79,6 +79,14 @@ bool has_table_region(const std::vector<LayoutBox> &layout) {
 // LayoutNet's input for one page, in points: the text layer's units, OCR lines as units, or both
 // (partial pages: native units outside the OCR'd parts). As the reference, a page whose text is
 // under 20 characters native, or 80%+ OCR, is an OCR page.
+// A table grid with text in at least one cell (a grid of empty cells, from a region whose text the
+// models did not get, would print as an empty table).
+bool has_text(const tn::Grid &g) {
+  return std::any_of(g.cells.begin(), g.cells.end(), [](const tn::GridCell &c) {
+    return c.text.find_first_not_of(" \t\n") != std::string::npos;
+  });
+}
+
 tn::PageInput table_input(PageWork &w) {
   const PageResult &r = w.result;
   const float k = r.dpi / 72.f;
@@ -96,16 +104,22 @@ tn::PageInput table_input(PageWork &w) {
   }
   std::vector<tn::Unit> native;
   size_t native_chars = 0;
-  if (r.route != kFullOcr) {
-    for (tn::Unit &u : w.units.units) {
-      const float cx = static_cast<float>((u.pbox[0] + u.pbox[2]) / 2) * k, cy = static_cast<float>((u.pbox[1] + u.pbox[3]) / 2) * k;
-      bool covered = false;
-      for (const RectF &g : r.ocr_regions) covered |= cx >= g.x0 && cx <= g.x1 && cy >= g.y0 && cy <= g.y1;
-      for (const PageLine &l : w.items) covered |= l.ocr && cx >= l.x0 && cx <= l.x1 && cy >= l.y0 && cy <= l.y1;
-      if (covered) continue;
-      native_chars += tn::char_count(u.text);
-      native.push_back(std::move(u));
+  // Text-layer units the page keeps: inside a text-layer line of the page and under no OCR line. Not
+  // the route or the OCR regions: a full-OCR or OCR-region page can keep text-layer lines where OCR
+  // read nothing, and leaving them out gave the table models no text there (an empty grid printed
+  // before OrderNet's rebuilt table).
+  for (tn::Unit &u : w.units.units) {
+    const float cx = static_cast<float>((u.pbox[0] + u.pbox[2]) / 2) * k, cy = static_cast<float>((u.pbox[1] + u.pbox[3]) / 2) * k;
+    bool covered = false, kept = false;
+    for (const PageLine &l : w.items) {
+      const bool in = cx >= l.x0 - 1 && cx <= l.x1 + 1 && cy >= l.y0 - 1 && cy <= l.y1 + 1;
+      if (!in) continue;
+      if (l.ocr) covered = true;
+      else kept = true;
     }
+    if (covered || !kept) continue;
+    native_chars += tn::char_count(u.text);
+    native.push_back(std::move(u));
   }
   in.ocr = native_chars < 20 || ocr_chars * 5 >= (ocr_chars + native_chars) * 4;
   in.units = in.ocr ? std::move(ocr) : std::move(native);
@@ -1063,7 +1077,7 @@ class PagePipeline::Impl {
             if (std::getenv("HP_CELLS_DEBUG"))
               std::fprintf(stderr, "table_cells: page %d region %.0f,%.0f,%.0f,%.0f rules v%d h%d cells %d filler %.2f leftover %.2f\n",
                            r.page + 1, b.x0, b.y0, b.x1, b.y1, cc.v_rules, cc.h_rules, ct.detected, ct.filler, ct.leftover);
-            if (gated && ct.ok && ct.filler <= co.fallback_filler && ct.leftover <= co.fallback_leftover) {
+            if (gated && ct.ok && has_text(ct.grid) && ct.filler <= co.fallback_filler && ct.leftover <= co.fallback_leftover) {
               model_tables.push_back({ct.box[0], ct.box[1], ct.box[2], ct.box[3], std::move(ct.grid), k});
               ++st.cell_tables;
             } else if (co.fallback_filler <= 1.f || co.fallback_leftover <= 1.f || co.min_v_rules > 0) {
@@ -1091,6 +1105,7 @@ class PagePipeline::Impl {
               }
               if (!on_region) continue;
             }
+            if (!has_text(t.grid)) continue;
             model_tables.push_back({x0, y0, x1, y1, std::move(t.grid), k});
           }
         // A region LayoutNet returned no table for gets the cell table (better than the span-geometry
@@ -1098,7 +1113,7 @@ class PagePipeline::Impl {
         for (size_t g = 0; g < ln_regions.size(); ++g) {
           if (ln_hit[g]) continue;
           if (!ln_spare[g].ok && !ln_crop[g].px.empty()) ln_spare[g] = cell_table(m_.cells(), ln_crop[g], texts, k, co, m_.table_stream());
-          if (ln_spare[g].ok) {
+          if (ln_spare[g].ok && has_text(ln_spare[g].grid)) {
             CellTable &ct = ln_spare[g];
             model_tables.push_back({ct.box[0], ct.box[1], ct.box[2], ct.box[3], std::move(ct.grid), k});
             ++st.cell_tables;
