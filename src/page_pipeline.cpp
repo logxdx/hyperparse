@@ -59,7 +59,7 @@ struct PageWork {
   std::vector<std::vector<uint8_t>> crop_px;  // display-formula crops (packed BGR), copied out of the slot
   std::vector<std::array<int, 3>> crop_meta;  // {layout index, w, h}
   std::vector<std::vector<uint8_t>> ext_px;   // extracted regions (ParseOptions::extract), packed BGR
-  std::vector<std::array<int, 3>> ext_meta;   // {layout index, w, h}
+  std::vector<std::array<int, 5>> ext_meta;   // {layout index, w, h, x0, y0}: the crop (padded box), page px
   // LayoutNet (tables on): the worker's text-layer units, and for pages with a Table region the
   // render in grey (copied out of the slot), for ruling lines and the image branch
   tn::PageUnits units;
@@ -175,9 +175,14 @@ void copy_extract_crops(const uint8_t *page, bool dev, int w, int h, ExtractMask
   for (size_t i = 0; i < boxes.size(); ++i) {
     const auto &b = boxes[i];
     if (!(mask >> b.cls & 1u)) continue;
-    const int x0 = std::clamp(static_cast<int>(b.x0), 0, w - 1), y0 = std::clamp(static_cast<int>(b.y0), 0, h - 1);
-    const int x1 = std::clamp(static_cast<int>(std::ceil(b.x1)), x0 + 1, w);
-    const int y1 = std::clamp(static_cast<int>(std::ceil(b.y1)), y0 + 1, h);
+    // A margin of 1% of the page width around the box: D-FINE's boxes are often a little tight, and a crop
+    // that clips a row, an axis label or a subscript is worse for a reader than one with a sliver of
+    // neighbour (OmniDocBench crops holding >= 97% of the element: tables 96.5 -> 99.5%, figures 90.6 ->
+    // 98.5%, display formulas 76.2 -> 93.0%).
+    const float pad = std::max(4.f, 0.01f * static_cast<float>(w));
+    const int x0 = std::clamp(static_cast<int>(b.x0 - pad), 0, w - 1), y0 = std::clamp(static_cast<int>(b.y0 - pad), 0, h - 1);
+    const int x1 = std::clamp(static_cast<int>(std::ceil(b.x1 + pad)), x0 + 1, w);
+    const int y1 = std::clamp(static_cast<int>(std::ceil(b.y1 + pad)), y0 + 1, h);
     const size_t row = static_cast<size_t>(x1 - x0) * 3;
     std::vector<uint8_t> px(row * (y1 - y0));
     const uint8_t *src = page + (static_cast<size_t>(y0) * w + x0) * 3;
@@ -187,7 +192,7 @@ void copy_extract_crops(const uint8_t *page, bool dev, int w, int h, ExtractMask
     else
       for (int y = y0; y < y1; ++y) std::memcpy(px.data() + (y - y0) * row, src + static_cast<size_t>(y - y0) * w * 3, row);
     pw.ext_px.push_back(std::move(px));
-    pw.ext_meta.push_back({static_cast<int>(i), x1 - x0, y1 - y0});
+    pw.ext_meta.push_back({static_cast<int>(i), x1 - x0, y1 - y0, x0, y0});
   }
 }
 
@@ -1135,9 +1140,10 @@ class PagePipeline::Impl {
           return p.y0 != q.y0 ? p.y0 < q.y0 : p.x0 < q.x0;
         });
         for (const size_t k : by_pos) {
-          const auto [li, cw, ch] = w.ext_meta[k];
+          const auto [li, cw, ch, cx0, cy0] = w.ext_meta[k];
           const LayoutBox &b = r.layout[li];
-          ExtractedImage im{li, b.cls, b.x0, b.y0, b.x1, b.y1, cw, ch, {}, {}};
+          ExtractedImage im{li, b.cls, static_cast<float>(cx0), static_cast<float>(cy0), static_cast<float>(cx0 + cw),
+                            static_cast<float>(cy0 + ch), cw, ch, {}, {}};
           im.name = "p" + std::to_string(r.page + 1) + "-" + extract_kind(b.cls) + "-" + std::to_string(++n_kind[b.cls]) + ".png";
           im.png = encode_png_bgr(w.ext_px[k].data(), cw, ch, static_cast<size_t>(cw) * 3);
           if (is_image_class(b.cls) || kDfineLabels[b.cls] == "Table")
