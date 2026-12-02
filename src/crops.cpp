@@ -73,6 +73,23 @@ Box4 margin_box(const std::vector<LayoutBox> &boxes, size_t i, float margin, int
           std::clamp(r, 0.f, static_cast<float>(page_w)), std::clamp(b, 0.f, static_cast<float>(page_h))};
 }
 
+bool nested_image(const std::vector<LayoutBox> &boxes, size_t i) {
+  const LayoutBox &e = boxes[i];
+  auto img = [](const LayoutBox &b) {
+    const std::string_view c = cls_of(b);
+    return c == "Picture" || c == "Chemical Structure" || c == "Stamp";
+  };
+  if (!img(e)) return false;
+  const float ea = area(e.x0, e.y0, e.x1, e.y1);
+  for (size_t k = 0; k < boxes.size(); ++k) {
+    const LayoutBox &o = boxes[k];
+    if (k == i || !img(o)) continue;
+    const float oa = area(o.x0, o.y0, o.x1, o.y1);
+    if (oa > ea && inter(e, o) >= 0.8f * ea) return true;
+  }
+  return false;
+}
+
 int caption_kind(std::string_view text) {
   std::string_view t = skip_ws(text);
   while (!t.empty() && t.front() == '*') t = skip_ws(t.substr(1));

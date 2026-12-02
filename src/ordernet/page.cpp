@@ -75,6 +75,71 @@ size_t in_order_hits(const std::vector<std::string> &line, const std::vector<std
   return prev[line.size()];
 }
 
+// Tables and images (their region lines, `anchored`) placed by geometry, not by OrderNet: each goes next to the
+// nearest block of its column (overlapping it horizontally) - right before it when that block is below, right
+// after it when above - else where OrderNet put it. The text right under / above an element - a caption, a
+// legend, a note, whatever D-FINE called it - then stands next to it. OrderNet alone ran a page's figures together
+// (seven picture links in a row, both captions after them). Taking the first block below in reading order
+// instead put a table after the far end of its column, away from its caption right above it.
+std::vector<int> anchor_regions(const std::vector<int> &order, const Heads &heads, const std::vector<Line> &in,
+                                const std::vector<char> &anchored, float page_h) {
+  struct Blk {
+    std::vector<int> lines;
+    std::array<float, 4> box;
+    int seen;  // body blocks before it in OrderNet's order (a moved block's fallback slot)
+  };
+  std::vector<Blk> body, moved;
+  for (std::vector<int> &b : split_blocks(order, heads)) {
+    std::array<float, 4> bx{1e30f, 1e30f, -1e30f, -1e30f};
+    for (int i : b)
+      bx = {std::min(bx[0], in[i].box[0]), std::min(bx[1], in[i].box[1]), std::max(bx[2], in[i].box[2]), std::max(bx[3], in[i].box[3])};
+    const bool reg = b.size() == 1 && anchored[static_cast<size_t>(b[0])];
+    (reg ? moved : body).push_back({std::move(b), bx, static_cast<int>(body.size())});
+  }
+  if (moved.empty()) return order;
+  const float tol = 0.01f * page_h;
+  auto hov = [](const std::array<float, 4> &a, const std::array<float, 4> &b) {
+    return std::min(a[2], b[2]) - std::max(a[0], b[0]) > 0.3f * std::min(a[2] - a[0], b[2] - b[0]);
+  };
+  // Moved blocks to put before body[k] (k = size: at the end), each with how it is tied there: 0 after the block
+  // above (it comes first in the slot, against that block), 1 before the block below / OrderNet's place.
+  std::vector<std::vector<std::pair<int, const Blk *>>> before(body.size() + 1);
+  for (const Blk &m : moved) {
+    // The nearest block in its column below (put it before that one) and above (put it after that one).
+    int below = -1, above = -1;
+    float gb = 1e30f, ga = 1e30f;
+    for (size_t k = 0; k < body.size(); ++k) {
+      if (!hov(m.box, body[k].box)) continue;
+      if (body[k].box[1] >= m.box[3] - tol && body[k].box[1] - m.box[3] < gb) gb = body[k].box[1] - m.box[3], below = static_cast<int>(k);
+      if (body[k].box[3] <= m.box[1] + tol && m.box[1] - body[k].box[3] < ga) ga = m.box[1] - body[k].box[3], above = static_cast<int>(k);
+    }
+    int slot = m.seen, tie = 1;
+    // A region with page text inside its box (a form D-FINE boxed whole, lines the table did not take) stays where
+    // OrderNet put it among that text: moved to its neighbour, it jumped ahead of its own lines (Omni order tests
+    // 10 lost / 4 won, all such pages). Limiting moves to close neighbours (1.5-6% of the page height) did not help.
+    const bool holds_text = std::ranges::any_of(body, [&](const Blk &b) {
+      const float cx = 0.5f * (b.box[0] + b.box[2]), cy = 0.5f * (b.box[1] + b.box[3]);
+      return cx > m.box[0] && cx < m.box[2] && cy > m.box[1] && cy < m.box[3];
+    });
+    if (holds_text) below = above = -1;
+    if (below >= 0 && (above < 0 || gb <= ga)) slot = below;
+    else if (above >= 0) slot = above + 1, tie = 0;
+    before[static_cast<size_t>(slot)].push_back({tie, &m});
+  }
+  std::vector<int> out;
+  out.reserve(order.size());
+  for (size_t k = 0; k <= body.size(); ++k) {
+    auto &v = before[k];
+    std::stable_sort(v.begin(), v.end(), [](const auto &a, const auto &b) {
+      if (a.first != b.first) return a.first < b.first;
+      return a.second->box[1] != b.second->box[1] ? a.second->box[1] < b.second->box[1] : a.second->box[0] < b.second->box[0];
+    });
+    for (const auto &[tie, m] : v) out.insert(out.end(), m->lines.begin(), m->lines.end());
+    if (k < body.size()) out.insert(out.end(), body[k].lines.begin(), body[k].lines.end());
+  }
+  return out;
+}
+
 // Lines of `idx` top to bottom, left to right.
 void sort_geometric(std::vector<int> &idx, const std::vector<PageLine> &lines) {
   std::stable_sort(idx.begin(), idx.end(), [&](int a, int b) {
@@ -221,7 +286,9 @@ PageOrder order_page(OrderNet &net, cudaStream_t stream, int w, int h, const std
     }
     (void)changed;
   }
-  const std::vector<int> order = order_lines(heads, in, plan);
+  std::vector<char> anchored(in.size(), 0);
+  for (size_t k = 0; k < regions.size(); ++k) anchored[static_cast<size_t>(n_kept) + k] = regions[k].table;
+  const std::vector<int> order = anchor_regions(order_lines(heads, in, plan), heads, in, anchored, static_cast<float>(h));
   // Styled Markdown for the page's own lines (OrderNet and the grid rebuild saw plain text).
   std::vector<std::string> styled(in.size());
   for (int j = 0; j < n; ++j) styled[j] = src[j] >= 0 ? styled_markdown(lines[src[j]]) : in[j].text;

@@ -175,7 +175,7 @@ void copy_extract_crops(const uint8_t *page, bool dev, int w, int h, ExtractMask
   const auto &boxes = pw.result.layout;
   for (size_t i = 0; i < boxes.size(); ++i) {
     const auto &b = boxes[i];
-    if (!(mask >> b.cls & 1u)) continue;
+    if (!(mask >> b.cls & 1u) || nested_image(boxes, i)) continue;  // a panel: the whole figure is cropped
     // The area the crop may take once the text is known (crops.h): a table's / figure's with the boxes its
     // caption and notes may be in; trimmed after assembly. Other classes: the box with its margin.
     const bool captioned = is_image_class(b.cls) || kDfineLabels[b.cls] == "Table";
@@ -1181,7 +1181,7 @@ class PagePipeline::Impl {
           for (const auto &[key, j] : in_box[k]) box_text[k] += (box_text[k].empty() ? "" : " ") + r.lines[j].text;
         }
         for (size_t k = 0; k < r.layout.size(); ++k)
-          if (is_image_class(r.layout[k].cls) || kDfineLabels[r.layout[k].cls] == "Table") {
+          if ((is_image_class(r.layout[k].cls) && !nested_image(r.layout, k)) || kDfineLabels[r.layout[k].cls] == "Table") {
             ElementLinks el = link_captions(r.layout, k, box_text, r.width, r.height);
             if (!el.captions.empty() || !el.notes.empty()) r.element_links.push_back(std::move(el));
           }

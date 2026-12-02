@@ -36,6 +36,10 @@ using Box4 = std::array<float, 4>;  // x0, y0, x1, y1 (page px)
 // would run into (boxes mostly inside box i - its own text, a sub-figure - do not stop it); clamped to the page.
 Box4 margin_box(const std::vector<LayoutBox> &boxes, size_t i, float margin, int page_w, int page_h);
 
+// An image box (Picture, Chemical Structure, Stamp) lying >= 80% inside a larger image box: a panel of a figure
+// D-FINE also found whole. It gets no crop, link or caption of its own; the whole figure has them.
+bool nested_image(const std::vector<LayoutBox> &boxes, size_t i);
+
 // Caption-like start of a text: 1 a table's ("Table 2", "Tab. 3", "表 4", "续表"), 2 a figure's ("Figure 1",
 // "Fig. 2", "图 3", "Chart 4"), 3 either ("Exhibit 5", "图表 6"), 0 none.
 int caption_kind(std::string_view text);
