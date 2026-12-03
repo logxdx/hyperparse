@@ -117,6 +117,39 @@ int strip_casts(nvinfer1::INetworkDefinition &net, const std::vector<std::string
   return bypassed;
 }
 
+// PlanSpec::drop_identity: every Identity layer with the same type in and out is bypassed (its consumers read its
+// input; the builder drops the dead layer). The PP-OCR ONNX exports carry one after nearly every conv's bias add
+// (147 in det small, 134 in rec small, 142 in rec medium; 106 in the formula encoder, before its concats). TensorRT
+// does not fuse across them: the activation after each conv ran as its own linear-format kernel, with a format
+// conversion back to channel-last for the next conv - 30-33% of det / rec GPU time in permutation and reformat
+// kernels. Bypassed: det small 12.3 -> 7.4 ms per 1600 x 1248 page, rec small 4.96 -> 3.62 ms per 32 x 256 batch.
+// Numerics: the fused activations round once instead of twice, so outputs differ from the unfused plan about as much
+// as two builds of the same plan do (perf-audit/KERNELS.md).
+int bypass_identities(nvinfer1::INetworkDefinition &net) {
+  std::unordered_map<const nvinfer1::ITensor *, std::vector<std::pair<nvinfer1::ILayer *, int>>> consumers;
+  for (int i = 0; i < net.getNbLayers(); ++i) {
+    nvinfer1::ILayer *l = net.getLayer(i);
+    for (int k = 0; k < l->getNbInputs(); ++k)
+      if (l->getInput(k)) consumers[l->getInput(k)].push_back({l, k});
+  }
+  std::unordered_set<const nvinfer1::ITensor *> outputs;
+  for (int i = 0; i < net.getNbOutputs(); ++i) outputs.insert(net.getOutput(i));
+  int n = 0;
+  for (int i = 0; i < net.getNbLayers(); ++i) {
+    nvinfer1::ILayer *l = net.getLayer(i);
+    if (l->getType() != nvinfer1::LayerType::kIDENTITY || l->getNbInputs() != 1) continue;
+    nvinfer1::ITensor *in = l->getInput(0), *out = l->getOutput(0);
+    if (!in || in->getType() != out->getType() || outputs.contains(out)) continue;
+    for (auto [c, k] : consumers[out]) {
+      c->setInput(k, *in);
+      consumers[in].push_back({c, k});
+    }
+    consumers[out].clear();
+    ++n;
+  }
+  return n;
+}
+
 nvinfer1::Dims to_dims(const std::vector<int64_t> &v) {
   nvinfer1::Dims d{};
   d.nbDims = static_cast<int32_t>(v.size());
@@ -365,6 +398,7 @@ std::vector<PlanSpec> make_specs() {
     PlanSpec det{det_onnx(t), det_plan(t), ModelGroup::kOcr,
                  {{{"x", {1, 3, 32, 32}, {1, 3, 1600, 1248}, {1, 3, TextDet::kPlanMaxSide, TextDet::kPlanMaxSide}}}}};
     det.ocr_tier = t;
+    det.drop_identity = true;
     s.push_back(det);
     // Column-budget rec (rec_batcher.h): logits output, one dynamic profile up to 32 x 4000. (Width
     // bands, one profile each, cut its memory from ~1 GiB to ~150 MiB for small, but cost 1-3% of
@@ -372,6 +406,7 @@ std::vector<PlanSpec> make_specs() {
     PlanSpec rec{rec_onnx(t), rec_logits_plan(t), ModelGroup::kOcr, {{{"x", {1, 3, 48, 48}, {32, 3, 48, 320}, {32, 3, 48, 4000}}}}};
     rec.ocr_tier = t;
     rec.ocr_rec = true;
+    rec.drop_identity = true;
     rec.variant = "logits";
     rec.logits_output = true;
     s.push_back(rec);
@@ -403,8 +438,10 @@ std::vector<PlanSpec> make_specs() {
   // PP-FormulaNet-S: FP32 encoder + prep, FP16 decoder step (see src/formula.cu), batch <= 8. The
   // step takes its self-attention KV at 64..1056 slots (the slots in use, see pad_length_axis).
   const int64_t B = 8;
-  s.push_back({"formula/encoder.onnx", "formula/encoder.plan", ModelGroup::kFormula,
-               {{{"x", {1, 1, 384, 384}, {1, 1, 384, 384}, {B, 1, 384, 384}}}}, 3.0});
+  PlanSpec enc{"formula/encoder.onnx", "formula/encoder.plan", ModelGroup::kFormula,
+               {{{"x", {1, 1, 384, 384}, {1, 1, 384, 384}, {B, 1, 384, 384}}}}, 3.0};
+  enc.drop_identity = true;
+  s.push_back(std::move(enc));
   // Cross- and self-attention KV and the logits cross the graph boundaries in FP16: the step casts
   // its FP32 inputs to FP16 first and its outputs come from FP16, so the values are the same, at
   // half the bytes per step and without the cast kernels (half_io).
@@ -554,6 +591,7 @@ void build_plan(const PlanSpec &spec, const std::string &onnx_dir, const std::st
     throw std::runtime_error("no FP32 casts to strip in " + onnx);
   if (!spec.half_io.empty()) half_io(*net, spec.half_io, spec.plan);
   if (!spec.len_inputs.empty()) pad_length_axis(*net, spec.len_inputs, spec.len_outputs, spec.len_axis, spec.plan);
+  if (spec.drop_identity) bypass_identities(*net);
   std::unique_ptr<nvinfer1::IBuilderConfig> cfg(builder->createBuilderConfig());
   // Tactic workspace: the spec's, but at most 60% of the free device memory, so a small GPU
   // (or one shared with a desktop) builds with fewer tactics instead of failing. On a 6 GB card

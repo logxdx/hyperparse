@@ -414,6 +414,7 @@ std::string plan_source_key(const PlanSpec &s, const fs::path &onnx_dir) {
   if (sha.empty() && fs::exists(onnx_dir / s.onnx)) sha = sha256_file(onnx_dir / s.onnx);
   std::string key = sha + " ws=" + std::to_string(s.workspace_gb) + (s.logits_output ? " logits_fp16" : "");
   if (s.host_shapes) key += " host_shapes";
+  if (s.drop_identity) key += " drop_identity";
   for (const std::string &sc : s.fp16_scopes) key += " fp16:" + sc;
   for (const std::string &n : s.half_io) key += " half:" + n;
   if (!s.len_inputs.empty()) {

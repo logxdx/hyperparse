@@ -51,6 +51,9 @@ struct PlanSpec {
   // engine_build.cpp): an input whose only use is a cast to FP16, an output that is a cast of an
   // FP16 tensor (same values, half the bytes, no cast kernels), or else an FP32 output cast down.
   std::vector<std::string> half_io = {};
+  // Identity layers bypassed before the build (bypass_identities in engine_build.cpp): they stop TensorRT fusing an
+  // activation into the conv before it.
+  bool drop_identity = false;
 };
 
 // PP-OCRv6 text detection + recognition come in three tiers (tiny 0.4M + 1.1M parameters, small
