@@ -49,6 +49,8 @@ nlohmann::json elements_json(const PageResult &p) {
     const LayoutBox &b = p.layout[k];
     nlohmann::json e = {{"id", k}, {"kind", element_kind(b.cls)}, {"cls", kDfineLabels[b.cls]}, {"score", b.score},
                         {"bbox", {b.x0, b.y0, b.x1, b.y1}}};
+    if (b.pp_cls >= 0) e["pp"] = kPPLabels[b.pp_cls];
+    if (b.shaped) e["poly"] = b.poly;
     if (k < static_cast<int>(p.box_text.size()) && !p.box_text[k].empty()) e["text"] = p.box_text[k];
     for (const auto &t : p.tables)
       if (t.layout_index == k) {
@@ -73,9 +75,12 @@ nlohmann::json elements_json(const PageResult &p) {
 nlohmann::json page_to_json(const PageResult &p, bool with_markdown, bool image_data) {
   if (!p.ok) return {{"page", p.page}, {"error", p.error}};
   nlohmann::json lay = nlohmann::json::array();
-  for (const auto &b : p.layout)
-    lay.push_back({{"cls", kDfineLabels[b.cls]}, {"pp", kDfineToPP[b.cls]}, {"score", b.score},
-                   {"bbox", {b.x0, b.y0, b.x1, b.y1}}});
+  for (const auto &b : p.layout) {
+    nlohmann::json j = {{"cls", kDfineLabels[b.cls]}, {"pp", b.pp_cls >= 0 ? kPPLabels[b.pp_cls] : kDfineToPP[b.cls]},
+                        {"score", b.score}, {"bbox", {b.x0, b.y0, b.x1, b.y1}}};
+    if (!b.poly.empty()) j["poly"] = b.poly, j["shaped"] = b.shaped;  // PP-DocLayoutV3's region outline
+    lay.push_back(std::move(j));
+  }
   nlohmann::json lines = nlohmann::json::array();
   for (const auto &l : p.lines)
     lines.push_back({{"bbox", {l.x0, l.y0, l.x1, l.y1}}, {"text", l.text}, {"src", l.ocr ? "ocr" : "pdf"}});

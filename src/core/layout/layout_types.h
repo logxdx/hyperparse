@@ -6,6 +6,7 @@
 // dragging in <cuda_runtime.h> through cuda_ptr.h.
 
 #include <array>
+#include <vector>
 #include <string_view>
 
 #include "core/common/geometry/box.h"
@@ -168,6 +169,10 @@ struct LayoutBox {
   // reading_order.cpp (class-bucketed XY-cut), so this only preserves the
   // model's own ordering signal for any future consumer.
   int read_order = -1;
+  // PP-DocLayoutV3 only: the region's outline (page px) when it leaves out a real part of the box; a point
+  // within poly_tol px of it counts as inside (assign_layout_ids). Empty: the box.
+  std::vector<std::array<float, 2>> poly;
+  float poly_tol = 0.f;
 
   // Text-line metadata populated by cluster_text_lines (a per-cell pre-
   // pass that groups the OCR detection boxes whose layout_id maps to

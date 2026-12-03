@@ -76,6 +76,13 @@ ResizeOut dfine_spec(int w, int h, int size, float *dst, Letterbox &lb) {
   return o;
 }
 
+ResizeOut stretch_spec(int size, float *dst) {
+  ResizeOut o;
+  o.dst = dst;
+  o.out_w = o.out_h = o.rw = o.rh = size;
+  return o;  // RGB from BGR source, mean 0 / std 1: the defaults
+}
+
 ResizeOut det_spec(int w, int h, int max_side, float *dst) {
   ResizeOut o;
   const double s = std::min(1.0, static_cast<double>(max_side) / std::max(w, h));

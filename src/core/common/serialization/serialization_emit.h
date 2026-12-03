@@ -40,6 +40,24 @@ results_to_json(const std::vector<OCRResultItem> &results) {
 // a synthesised "SupplementaryRegion" block whose bbox is the minimum
 // enclosing rectangle of the unmatched items — mirroring PaddleX's
 // pipeline_v2 fallback so every result keeps a valid layout_id.
+// A point inside a layout region's outline (PP-DocLayoutV3; no outline: true), or within poly_tol px of it.
+inline bool in_outline(const hp::core::layout::LayoutBox &b, float x, float y) {
+  const auto &p = b.poly;
+  if (p.size() < 3) return true;
+  bool in = false;
+  for (size_t i = 0, j = p.size() - 1; i < p.size(); j = i++)
+    if ((p[i][1] > y) != (p[j][1] > y) && x < (p[j][0] - p[i][0]) * (y - p[i][1]) / (p[j][1] - p[i][1]) + p[i][0]) in = !in;
+  if (in) return true;
+  for (size_t i = 0, j = p.size() - 1; i < p.size(); j = i++) {
+    const float vx = p[i][0] - p[j][0], vy = p[i][1] - p[j][1], wx = x - p[j][0], wy = y - p[j][1];
+    const float l2 = vx * vx + vy * vy;
+    const float t = l2 > 0 ? std::clamp((wx * vx + wy * vy) / l2, 0.f, 1.f) : 0.f;
+    const float dx = wx - t * vx, dy = wy - t * vy;
+    if (dx * dx + dy * dy <= b.poly_tol * b.poly_tol) return true;
+  }
+  return false;
+}
+
 inline void assign_layout_ids(std::vector<OCRResultItem> &results,
                               std::vector<layout::LayoutBox> &layout,
                               bool synthesise_when_empty = false) {
@@ -94,7 +112,7 @@ inline void assign_layout_ids(std::vector<OCRResultItem> &results,
     for (size_t j = 0; j < lrects.size(); ++j) {
       const auto &r = lrects[j];
       if (cx >= static_cast<float>(r.x0) && cx <= static_cast<float>(r.x1) &&
-          cy >= static_cast<float>(r.y0) && cy <= static_cast<float>(r.y1)) {
+          cy >= static_cast<float>(r.y0) && cy <= static_cast<float>(r.y1) && in_outline(layout[j], cx, cy)) {
         it.layout_id = static_cast<int>(j);
         break;
       }

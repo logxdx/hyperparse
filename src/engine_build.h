@@ -31,6 +31,8 @@ struct PlanSpec {
   std::string variant = {};  // precision variant ("fp16", "int8") for models that have several; "" = the only one
   // Built and loaded only when its ONNX is in the models dir (a model the HF repo may not carry yet).
   bool optional = false;
+  // Never expected in the models repo (an experiment's model): built only from a models dir (--models) that holds it.
+  bool local_only = false;
   // Shape-vector scatters rewritten as slices + concat, so that every shape is known on the host
   // and enqueueV3 neither waits for the GPU nor breaks CUDA graph capture (engine_build.cpp).
   bool host_shapes = false;
@@ -80,6 +82,10 @@ inline std::string rec_small_print_plan(const std::string &t) { return "rec_" + 
 inline std::string rec_keys(const std::string &t) { return t == "tiny" ? "keys_tiny.txt" : "keys_small.txt"; }
 // D-FINE layout, built with an all-FP16 backbone (PlanSpec::fp16_scopes).
 inline constexpr const char *kLayoutPlan = "dfine_960_fp16bb.plan";
+// PP-DocLayoutV3 (experiment, HP_LAYOUT=v3; dfine_layout.h): optional, 800 x 800 stretched input.
+inline constexpr const char *kLayoutV3Onnx = "layout_v3_800.onnx";
+inline constexpr const char *kLayoutV3Plan = "layout_v3_800.plan";
+inline constexpr int kLayoutV3Size = 800;
 
 // LayoutNet (OCRia-nano-1's tablenet) and OrderNet (Indra OCR's order) come in reduced-precision
 // variants: tablenet_<v>.onnx / order_<v>.onnx -> tablenet_<v>.plan / order_<v>.plan, v = fp16 | int8.

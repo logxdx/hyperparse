@@ -15,8 +15,7 @@ namespace {
 
 // Centre of a line inside a region (edges inclusive).
 bool inside(const PageLine &l, const LayoutBox &r) {
-  const float cx = (l.x0 + l.x1) / 2, cy = (l.y0 + l.y1) / 2;
-  return r.x0 <= cx && cx <= r.x1 && r.y0 <= cy && cy <= r.y1;
+  return r.contains((l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2);
 }
 
 bool is_class(const LayoutBox &b, std::string_view name) { return kDfineLabels[b.cls] == name; }

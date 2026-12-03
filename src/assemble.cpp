@@ -30,10 +30,7 @@ hp::core::Box quad(float x0, float y0, float x1, float y1) {
   return hp::core::Box{{{{a, b}, {c, b}, {c, d}, {a, d}}}};
 }
 
-bool center_in(const PageLine &l, const LayoutBox &b) {
-  const float cx = 0.5f * (l.x0 + l.x1), cy = 0.5f * (l.y0 + l.y1);
-  return cx >= b.x0 && cx <= b.x1 && cy >= b.y0 && cy <= b.y1;
-}
+bool center_in(const PageLine &l, const LayoutBox &b) { return b.contains(0.5f * (l.x0 + l.x1), 0.5f * (l.y0 + l.y1)); }
 
 }  // namespace
 
@@ -138,7 +135,7 @@ std::vector<PageLine> merge_into_lines(const std::vector<PageLine> &in, const st
     if (!layout) return best;
     for (size_t k = 0; k < layout->size(); ++k) {
       const LayoutBox &b = (*layout)[k];
-      if (cx < b.x0 || cx > b.x1 || cy < b.y0 || cy > b.y1) continue;
+      if (!b.contains(cx, cy)) continue;
       const float a = (b.x1 - b.x0) * (b.y1 - b.y0);
       if (a < area) area = a, best = static_cast<int>(k);
     }
@@ -251,6 +248,7 @@ AssembledPage assemble_page(int page_index, int w, int h, const std::vector<Layo
     b.class_id = lay[i].cls;
     b.score = lay[i].b.score;
     b.box = quad(lay[i].b.x0, lay[i].b.y0, lay[i].b.x1, lay[i].b.y1);
+    if (lay[i].b.shaped) b.poly = lay[i].b.poly, b.poly_tol = lay[i].b.tol;  // PP-DocLayoutV3 outline
     res.layout.push_back(b);
     if (lay[i].src >= 0) src_to_new[lay[i].src] = static_cast<int>(i);
     new_to_src.push_back(lay[i].src);

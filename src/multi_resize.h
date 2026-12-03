@@ -51,6 +51,9 @@ struct Letterbox {
 };
 ResizeOut dfine_spec(int w, int h, int size, float *dst, Letterbox &lb);
 
+// PP-DocLayoutV3: the page stretched to size x size (no aspect kept), RGB, /255.
+ResizeOut stretch_spec(int size, float *dst);
+
 // PP-OCR det: keep ratio, long side <= max_side, each side round()ed to x32
 // (min 32), BGR, ImageNet mean/std.
 ResizeOut det_spec(int w, int h, int max_side, float *dst);

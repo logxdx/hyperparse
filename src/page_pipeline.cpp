@@ -1252,7 +1252,7 @@ class PagePipeline::Impl {
           const float cx = 0.5f * (l.x0 + l.x1), cy = 0.5f * (l.y0 + l.y1);
           for (size_t k = 0; k < r.layout.size(); ++k) {
             const LayoutBox &b = r.layout[k];
-            if (cx >= b.x0 && cx <= b.x1 && cy >= b.y0 && cy <= b.y1) in_box[k].push_back({l.y0 * 4096.f + l.x0, static_cast<int>(j)});
+            if (b.contains(cx, cy)) in_box[k].push_back({l.y0 * 4096.f + l.x0, static_cast<int>(j)});
           }
         }
         for (size_t k = 0; k < r.layout.size(); ++k) {
@@ -1317,12 +1317,40 @@ class PagePipeline::Impl {
         const uint8_t *src = w.ext_px[ext_of[j]].data() + (static_cast<size_t>(y0 - cy0) * cw + (x0 - cx0)) * 3;
         im.x0 = static_cast<float>(x0), im.y0 = static_cast<float>(y0), im.x1 = static_cast<float>(x1), im.y1 = static_cast<float>(y1);
         im.w = x1 - x0, im.h = y1 - y0;
-        im.png = encode_png_bgr(src, im.w, im.h, static_cast<size_t>(cw) * 3);
+        const LayoutBox &eb = r.layout[static_cast<size_t>(li)];
+        if (eb.shaped) {
+          // PP-DocLayoutV3 outline: what lies in the element's box but outside its outline (and outside its captions
+          // and notes) is some other content; it is painted white so the crop shows the element alone.
+          std::vector<const LayoutBox *> keep;
+          for (const ElementLinks &el : r.element_links)
+            if (el.element == li)
+              for (const std::vector<int> *v : {&el.captions, &el.notes})
+                for (int q : *v) keep.push_back(&r.layout[static_cast<size_t>(q)]);
+          std::vector<uint8_t> px(static_cast<size_t>(im.w) * im.h * 3);
+          for (int y = 0; y < im.h; ++y) std::memcpy(&px[static_cast<size_t>(y) * im.w * 3], src + static_cast<size_t>(y) * cw * 3, static_cast<size_t>(im.w) * 3);
+          for (int y = 0; y < im.h; ++y)
+            for (int x = 0; x < im.w; ++x) {
+              const float fx = x0 + x + 0.5f, fy = y0 + y + 0.5f;
+              if (fx < eb.x0 || fx > eb.x1 || fy < eb.y0 || fy > eb.y1 || eb.contains(fx, fy)) continue;
+              if (std::any_of(keep.begin(), keep.end(), [&](const LayoutBox *k) { return fx >= k->x0 && fx <= k->x1 && fy >= k->y0 && fy <= k->y1; })) continue;
+              std::memset(&px[(static_cast<size_t>(y) * im.w + x) * 3], 255, 3);
+            }
+          im.png = encode_png_bgr(px.data(), im.w, im.h, static_cast<size_t>(im.w) * 3);
+        } else {
+          im.png = encode_png_bgr(src, im.w, im.h, static_cast<size_t>(cw) * 3);
+        }
       }
       w.ext_px.clear();
       if (w.rot) {
         const float W0 = static_cast<float>(w.w0), H0 = static_cast<float>(w.h0);
-        for (LayoutBox &b : r.layout) box_to_original(b.x0, b.y0, b.x1, b.y1, w.rot, W0, H0);
+        for (LayoutBox &b : r.layout) {
+          box_to_original(b.x0, b.y0, b.x1, b.y1, w.rot, W0, H0);
+          for (auto &v : b.poly) {  // each outline vertex as a point
+            float px0 = v[0], py0 = v[1], px1 = v[0], py1 = v[1];
+            box_to_original(px0, py0, px1, py1, w.rot, W0, H0);
+            v = {px0, py0};
+          }
+        }
         for (PageLine &l : r.lines) box_to_original(l.x0, l.y0, l.x1, l.y1, w.rot, W0, H0);
         for (RectF &q : r.ocr_regions) box_to_original(q.x0, q.y0, q.x1, q.y1, w.rot, W0, H0);
         for (ExtractedImage &q : r.images) box_to_original(q.x0, q.y0, q.x1, q.y1, w.rot, W0, H0);

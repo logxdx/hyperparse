@@ -58,9 +58,17 @@ ModelSet::ModelSet(const ModelConfig &cfg) : cfg_(cfg) {
     m = now;
   };
   auto t = Clock::now();
+  // Experiment: HP_LAYOUT=v3 runs PP-DocLayoutV3 in place of D-FINE (its plan must be in the models dir).
+  const char *lay_env = std::getenv("HP_LAYOUT");
+  const bool v3 = lay_env && std::string(lay_env) == "v3";
+  const std::string v3_plan = d + "/" + kLayoutV3Plan;
   for (auto &lane : lanes_) {
     lane = std::make_unique<LayoutLane>();
-    if (!lane->layout.load(dfine, kLayoutSize)) throw std::runtime_error("D-FINE load failed: " + dfine);
+    if (v3) {
+      if (!lane->layout.load_v3(v3_plan, kLayoutV3Size)) throw std::runtime_error("PP-DocLayoutV3 load failed: " + v3_plan);
+    } else if (!lane->layout.load(dfine, kLayoutSize)) {
+      throw std::runtime_error("D-FINE load failed: " + dfine);
+    }
   }
   load_times_.layout_ms = ms_since(t);
   mark(load_times_.layout_mib);

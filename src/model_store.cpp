@@ -319,7 +319,7 @@ bool snapshot_covers(const fs::path &snap, ModelNeeds needs) {
   for (const PlanSpec &s : plan_specs())
     // An optional model (doc_ori.onnx) counts too when online, so a snapshot cached before it was
     // added is fetched again; offline, such a snapshot runs without it.
-    if (needed(s, needs) && (!s.optional || env("HF_HUB_OFFLINE") != "1") && !listed(s.onnx)) return false;
+    if (needed(s, needs) && !s.local_only && (!s.optional || env("HF_HUB_OFFLINE") != "1") && !listed(s.onnx)) return false;
   for (const ModelAsset &a : model_assets())
     if (needed(a, needs) && !a.optional && !listed(a.path)) return false;
   return true;
