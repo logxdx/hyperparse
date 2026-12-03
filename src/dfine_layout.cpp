@@ -156,20 +156,23 @@ bool LayoutBox::contains(float x, float y) const {
   return false;
 }
 
-bool DfineLayout::load_v3(const std::string &plan_path, int size) {
-  v3_ = true;
+bool DfineLayout::load_pp(const std::string &plan_path, int size, int version) {
+  pp_ = version;
+  const int nb = version == 4 ? 10 : 4;  // V4: centre + four corner offsets
   size_ = size;
   engine_ = std::make_unique<hp::core::engine::TrtEngine>(plan_path);
   if (!engine_->load()) return false;
   d_in_ = hp::core::CudaPtr<float>(static_cast<size_t>(3) * size * size);
   d_scores_ = hp::core::CudaPtr<float>(kTopK);
-  d_boxes_ = hp::core::CudaPtr<float>(kTopK * 4);
+  d_boxes_ = hp::core::CudaPtr<float>(kTopK * nb);
   d_labels_ = hp::core::CudaPtr<int>(kTopK);
-  d_masks_ = hp::core::CudaPtr<uint8_t>(static_cast<size_t>(kTopK) * kMask * kMask);
   h_scores_ = hp::core::CudaHostPtr<float>(kTopK);
-  h_boxes_ = hp::core::CudaHostPtr<float>(kTopK * 4);
+  h_boxes_ = hp::core::CudaHostPtr<float>(kTopK * nb);
   h_labels_ = hp::core::CudaHostPtr<int>(kTopK);
-  h_masks_ = hp::core::CudaHostPtr<uint8_t>(static_cast<size_t>(kTopK) * kMask * kMask);
+  if (version == 3) {
+    d_masks_ = hp::core::CudaPtr<uint8_t>(static_cast<size_t>(kTopK) * kMask * kMask);
+    h_masks_ = hp::core::CudaHostPtr<uint8_t>(static_cast<size_t>(kTopK) * kMask * kMask);
+  }
   nvinfer1::Dims d{};
   d.nbDims = 4;
   d.d[0] = 1;
@@ -179,8 +182,8 @@ bool DfineLayout::load_v3(const std::string &plan_path, int size) {
   engine_->set_tensor_address("images", d_in_.get());
   engine_->set_tensor_address("scores", d_scores_.get());
   engine_->set_tensor_address("labels", d_labels_.get());
-  engine_->set_tensor_address("boxes", d_boxes_.get());
-  engine_->set_tensor_address("masks", d_masks_.get());
+  engine_->set_tensor_address(version == 4 ? "quads" : "boxes", d_boxes_.get());
+  if (version == 3) engine_->set_tensor_address("masks", d_masks_.get());
   return true;
 }
 
@@ -212,7 +215,7 @@ bool DfineLayout::load(const std::string &plan_path, int size) {
 ResizeOut DfineLayout::resize_spec(int page_w, int page_h) {
   page_w_ = page_w;
   page_h_ = page_h;
-  if (v3_) return stretch_spec(size_, d_in_.get());
+  if (pp_) return stretch_spec(size_, d_in_.get());
   return dfine_spec(page_w, page_h, size_, d_in_.get(), lb_);
 }
 
@@ -222,15 +225,15 @@ void DfineLayout::enqueue(cudaStream_t stream) {
                              cudaMemcpyDeviceToHost, stream));
   CUDA_CHECK(cudaMemcpyAsync(h_labels_.get(), d_labels_.get(), kTopK * sizeof(int),
                              cudaMemcpyDeviceToHost, stream));
-  CUDA_CHECK(cudaMemcpyAsync(h_boxes_.get(), d_boxes_.get(), kTopK * 4 * sizeof(float),
+  CUDA_CHECK(cudaMemcpyAsync(h_boxes_.get(), d_boxes_.get(), kTopK * (pp_ == 4 ? 10 : 4) * sizeof(float),
                              cudaMemcpyDeviceToHost, stream));
-  if (v3_)
+  if (pp_ == 3)
     CUDA_CHECK(cudaMemcpyAsync(h_masks_.get(), d_masks_.get(), static_cast<size_t>(kTopK) * kMask * kMask,
                                cudaMemcpyDeviceToHost, stream));
 }
 
 std::vector<LayoutBox> DfineLayout::collect(float score_thresh) const {
-  if (v3_) return collect_v3(score_thresh);
+  if (pp_) return collect_v3(score_thresh);
   std::vector<LayoutBox> out;
   const float inv = 1.f / lb_.scale;
   auto cx = [&](float v) { return std::clamp((v - lb_.x0) * inv, 0.f, static_cast<float>(page_w_)); };
@@ -276,11 +279,21 @@ std::vector<LayoutBox> DfineLayout::collect_v3(float score_thresh) const {
     const float s = h_scores_.get()[i];
     const int pc = h_labels_.get()[i];
     if (s < score_thresh || pc < 0 || pc >= static_cast<int>(kPPLabels.size())) continue;
-    const float *b = h_boxes_.get() + 4 * i;
     LayoutBox lb;
     lb.score = s, lb.pp_cls = pc;
-    lb.x0 = std::clamp((b[0] - 0.5f * b[2]) * W, 0.f, W), lb.x1 = std::clamp((b[0] + 0.5f * b[2]) * W, 0.f, W);
-    lb.y0 = std::clamp((b[1] - 0.5f * b[3]) * H, 0.f, H), lb.y1 = std::clamp((b[1] + 0.5f * b[3]) * H, 0.f, H);
+    std::vector<Pt> quad;
+    if (pp_ == 4) {
+      // V4: corners = centre + offset - 0.5 (top-left, top-right, bottom-right, bottom-left); the box encloses them.
+      const float *b = h_boxes_.get() + 10 * i;
+      for (int k = 0; k < 4; ++k)
+        quad.push_back({std::clamp((b[0] + b[2 + 2 * k] - 0.5f) * W, 0.f, W), std::clamp((b[1] + b[3 + 2 * k] - 0.5f) * H, 0.f, H)});
+      lb.x0 = lb.x1 = quad[0][0], lb.y0 = lb.y1 = quad[0][1];
+      for (const Pt &v : quad) lb.x0 = std::min(lb.x0, v[0]), lb.x1 = std::max(lb.x1, v[0]), lb.y0 = std::min(lb.y0, v[1]), lb.y1 = std::max(lb.y1, v[1]);
+    } else {
+      const float *b = h_boxes_.get() + 4 * i;
+      lb.x0 = std::clamp((b[0] - 0.5f * b[2]) * W, 0.f, W), lb.x1 = std::clamp((b[0] + 0.5f * b[2]) * W, 0.f, W);
+      lb.y0 = std::clamp((b[1] - 0.5f * b[3]) * H, 0.f, H), lb.y1 = std::clamp((b[1] + 0.5f * b[3]) * H, 0.f, H);
+    }
     if (lb.x1 - lb.x0 < 1.f || lb.y1 - lb.y0 < 1.f) continue;
     const int m = kPPToDfine[static_cast<size_t>(pc)];
     if (m == -1) continue;
@@ -290,7 +303,13 @@ std::vector<LayoutBox> DfineLayout::collect_v3(float score_thresh) const {
     const int my0 = std::clamp(static_cast<int>(std::lround(lb.y0 / ch)), 0, kMask);
     const int my1 = std::clamp(static_cast<int>(std::lround(lb.y1 / ch)), 0, kMask);
     lb.tol = std::max(cw, ch);
-    if (mx1 > mx0 && my1 > my0) {
+    if (pp_ == 4) {
+      // A quad is its outline; it is used (HP_V3_SHAPE != none) when tilted enough to leave out >= 10% of its box.
+      static const std::string mode = std::getenv("HP_V3_SHAPE") ? std::getenv("HP_V3_SHAPE") : "poly";
+      const float box = (lb.x1 - lb.x0) * (lb.y1 - lb.y0), miss = box - poly_area(quad);
+      lb.shaped = mode != "none" && miss >= 0.1f * box && miss >= 6 * cw * ch;
+      lb.poly = std::move(quad);
+    } else if (mx1 > mx0 && my1 > my0) {
       const int gw = mx1 - mx0, gh = my1 - my0;
       std::vector<uint8_t> g(static_cast<size_t>(gw) * gh);
       const uint8_t *mk = h_masks_.get() + static_cast<size_t>(i) * kMask * kMask;

@@ -55,9 +55,9 @@ class DfineLayout {
   static constexpr int kTopK = 300;
 
   bool load(const std::string &plan_path, int size);
-  // PP-DocLayoutV3 plan (layout_v3_800.plan): input stretched to size x size.
-  bool load_v3(const std::string &plan_path, int size);
-  [[nodiscard]] bool v3() const { return v3_; }
+  // PP-DocLayout plan, version 3 (layout_v3_800.plan: boxes + masks) or 4 (layout_v4_800.plan: quads), input
+  // stretched to size x size.
+  bool load_pp(const std::string &plan_path, int size, int version);
   [[nodiscard]] int size() const { return size_; }
 
   // Spec for multi_resize (writes straight into the engine input) + remembers the
@@ -71,7 +71,7 @@ class DfineLayout {
  private:
   [[nodiscard]] std::vector<LayoutBox> collect_v3(float score_thresh) const;
   int size_ = 960;
-  bool v3_ = false;
+  int pp_ = 0;  // PP-DocLayout version (0: D-FINE)
   static constexpr int kMask = 200;  // V3 mask side (a quarter of the 800 input)
   hp::core::CudaPtr<uint8_t> d_masks_;
   hp::core::CudaHostPtr<uint8_t> h_masks_;

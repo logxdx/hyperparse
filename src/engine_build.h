@@ -86,6 +86,9 @@ inline constexpr const char *kLayoutPlan = "dfine_960_fp16bb.plan";
 inline constexpr const char *kLayoutV3Onnx = "layout_v3_800.onnx";
 inline constexpr const char *kLayoutV3Plan = "layout_v3_800.plan";
 inline constexpr int kLayoutV3Size = 800;
+// PP-DocLayoutV4 (experiment, HP_LAYOUT=v4): quads instead of masks; same input.
+inline constexpr const char *kLayoutV4Onnx = "layout_v4_800.onnx";
+inline constexpr const char *kLayoutV4Plan = "layout_v4_800.plan";
 
 // LayoutNet (OCRia-nano-1's tablenet) and OrderNet (Indra OCR's order) come in reduced-precision
 // variants: tablenet_<v>.onnx / order_<v>.onnx -> tablenet_<v>.plan / order_<v>.plan, v = fp16 | int8.

@@ -439,6 +439,9 @@ std::vector<PlanSpec> make_specs() {
   PlanSpec v3{kLayoutV3Onnx, kLayoutV3Plan, ModelGroup::kLayout, {{fixed("images", {1, 3, 800, 800})}}};
   v3.optional = v3.local_only = true;
   s.push_back(v3);
+  PlanSpec v4{kLayoutV4Onnx, kLayoutV4Plan, ModelGroup::kLayout, {{fixed("images", {1, 3, 800, 800})}}};
+  v4.optional = v4.local_only = true;
+  s.push_back(v4);
   // PP-FormulaNet-S: FP32 encoder + prep, FP16 decoder step (see src/formula.cu), batch <= 8. The
   // step takes its self-attention KV at 64..1056 slots (the slots in use, see pad_length_axis).
   const int64_t B = 8;
