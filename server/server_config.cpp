@@ -41,6 +41,8 @@ constexpr const char *kUsage =
     "  --no-ocr               don't load det/rec (text layer + layout only)\n"
     "  --no-formula           don't load the formula model\n"
     "  --no-tables            don't load LayoutNet (table cells from text geometry instead)\n"
+    "  --layout-model M       dfine (default): D-FINE layout, OrderNet reading order;\n"
+    "                         v4: PP-DocLayoutV4 (25 classes, its own reading order; no OrderNet)\n"
     "  --no-ordernet          don't load OrderNet (reading order by XY-cut instead)\n"
     "  --no-scripts           don't load the script router (Indra OCR's recognizers for\n"
     "                         scripts PP-OCRv6 does not read)\n"
@@ -68,7 +70,7 @@ const std::vector<std::string> kValueFlags = {
     "--host",       "--port",     "--io-threads", "--max-queue", "--queue-timeout-ms", "--max-body-mb", "--max-pages",
     "--shutdown-grace", "--idle-unload", "--models", "--workers",  "--det-side",         "--rec",
     "--concurrent-docs", "--assembly-threads", "--gpu-memory", "--ocr-model", "--det-model", "--rec-model",
-    "--small-text-model", "--small-text-pt", "--table-model"};
+    "--small-text-model", "--small-text-pt", "--table-model", "--layout-model"};
 const std::vector<std::string> kSwitches = {"--prepare-only", "--no-warmup", "--no-ocr", "--no-formula", "--no-tables", "--no-ordernet", "--no-scripts"};
 
 }  // namespace
@@ -113,6 +115,12 @@ ServerConfig parse_server_config(int argc, char **argv) {
     else if (k == "--no-formula") c.engine.models.formula = false;
     else if (k == "--no-tables") c.engine.models.tables = false;
     else if (k == "--no-ordernet") c.engine.models.ordernet = false;
+    else if (k == "--layout-model") {
+      const std::string v = next();
+      if (v != "dfine" && v != "v4") throw std::runtime_error("--layout-model dfine|v4");
+      c.engine.models.layout = v;
+      if (v == "v4") c.engine.models.ordernet = false;  // V4 orders the page itself
+    }
     else if (k == "--no-scripts") c.engine.models.scripts = false;
     else if (k == "--table-model") {
       const std::string v = next();

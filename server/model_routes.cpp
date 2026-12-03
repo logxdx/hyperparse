@@ -121,6 +121,7 @@ std::string prepare_in_child(const ServerContext &ctx, const ModelConfig &m) {
   if (!m.formula) args.push_back("--no-formula");
   if (!m.tables) args.push_back("--no-tables");
   if (!m.ordernet) args.push_back("--no-ordernet");
+  if (m.layout != "dfine") args.insert(args.end(), {"--layout-model", m.layout});
   if (!ctx.cfg.models_arg.empty()) args.insert(args.end(), {"--models", ctx.cfg.models_arg});
   std::vector<char *> argv;
   for (std::string &a : args) argv.push_back(a.data());

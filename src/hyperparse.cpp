@@ -47,6 +47,8 @@ constexpr const char *kUsage =
     "  --table-model M        auto (default): the table-cell detector for ruled tables,\n"
     "                         LayoutNet for the others; cells: the cell detector only;\n"
     "                         layoutnet: LayoutNet only\n"
+    "  --layout-model M       dfine (default): D-FINE layout, OrderNet reading order;\n"
+    "                         v4: PP-DocLayoutV4 (25 classes, its own reading order; no OrderNet)\n"
     "  --no-ordernet          reading order by XY-cut instead of the OrderNet model\n"
     "  --no-scripts           OCR lines in scripts PP-OCRv6 does not read (Cyrillic, Arabic,\n"
     "                         Hebrew, Indic, Thai, Hangul, ...) keep its reading instead of\n"
@@ -121,6 +123,12 @@ Args parse_args(int argc, char **argv) {
     else if (k == "--no-formula") a.engine.models.formula = a.parse.formulas = false;
     else if (k == "--no-tables") a.engine.models.tables = a.parse.tables = false;
     else if (k == "--no-ordernet") a.engine.models.ordernet = a.parse.ordernet = false;
+    else if (k == "--layout-model") {
+      const std::string v = next();
+      if (v != "dfine" && v != "v4") throw std::runtime_error("--layout-model dfine|v4");
+      a.engine.models.layout = v;
+      if (v == "v4") a.engine.models.ordernet = a.parse.ordernet = false;  // V4 orders the page itself
+    }
     else if (k == "--no-scripts") a.engine.models.scripts = false;
     else if (k == "--tables-precision" || k == "--order-precision") {
       const std::string v = next();
