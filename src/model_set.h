@@ -16,6 +16,7 @@
 #include "crop_batch.h"
 #include "cuda_raii.h"
 #include "dfine_layout.h"
+#include "layout_v4.h"
 #include "formula.h"
 #include "model_store.h"
 #include "orient.h"
@@ -59,14 +60,17 @@ struct ModelConfig {
   std::string tables_precision = "fp16";  // LayoutNet plan: fp16 | int8
   std::string order_precision = "fp16";   // OrderNet plan: fp16 | int8
   RecMode rec = RecMode::kColumnBudget;
+  // Layout engine and pipeline: dfine (D-FINE regions, OrderNet reading order) | v4 (PP-DocLayoutV4: its 25 classes
+  // and its own reading order; OrderNet is not loaded).
+  std::string layout = "dfine";
 };
 
 // What prepare_models() must download and build for `cfg`.
 inline ModelNeeds model_needs(const ModelConfig &cfg) {
   return {cfg.ocr,         cfg.formula,          cfg.tables,
-          cfg.ordernet,    cfg.tables_precision, cfg.order_precision,
+          cfg.ordernet && cfg.layout != "v4", cfg.tables_precision, cfg.order_precision,
           cfg.rec == RecMode::kWidthBucket,      cfg.det_tier, cfg.rec_tier,
-          cfg.fine_tier};
+          cfg.fine_tier, cfg.layout};
 }
 
 // Wall time per component while constructing a ModelSet: plan read +
@@ -88,7 +92,12 @@ struct ModelLoadTimes {
 
 // One layout lane: a D-FINE context, the page buffer it reads, and its stream.
 struct LayoutLane {
-  DfineLayout layout;
+  DfineLayout layout;   // D-FINE (ModelConfig::layout "dfine")
+  LayoutV4 layout_v4;   // PP-DocLayoutV4 ("v4")
+  bool v4 = false;
+  ResizeOut layout_spec(int w, int h) { return v4 ? layout_v4.resize_spec(w, h) : layout.resize_spec(w, h); }
+  void layout_enqueue(cudaStream_t s) { v4 ? layout_v4.enqueue(s) : layout.enqueue(s); }
+  [[nodiscard]] std::vector<LayoutBox> layout_collect() const { return v4 ? layout_v4.collect() : layout.collect(); }
   hp::core::CudaPtr<uint8_t> page;  // current page, u8 BGR
   size_t page_cap = 0;
   CudaStream stream = CudaStream::high_priority();  // see ModelSet::ocr_stream_

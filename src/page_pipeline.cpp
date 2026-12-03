@@ -74,7 +74,7 @@ struct PageWork {
 
 bool has_table_region(const std::vector<LayoutBox> &layout) {
   for (const auto &b : layout)
-    if (kDfineLabels[b.cls] == "Table") return true;
+    if (b.role == Role::kTable) return true;
   return false;
 }
 
@@ -169,13 +169,19 @@ tn::PageInput table_input(PageWork &w) {
   return in;
 }
 
+// Regions the formula model reads: display formulas, and (V4, HP_V4_INLINE != 0) inline formulas.
+bool is_formula_crop(const LayoutBox &b) {
+  static const bool inline_on = !std::getenv("HP_V4_INLINE") || std::string(std::getenv("HP_V4_INLINE")) != "0";
+  return b.role == Role::kFormula || (inline_on && b.role == Role::kInlineFormula);
+}
+
 // Copy every display-formula crop out of the page slot so the slot can be reused
 // while the formulas wait for the formula thread.
 void copy_formula_crops(const uint8_t *page, int w, int h, PageWork &pw) {
   const auto &boxes = pw.result.layout;
   for (size_t i = 0; i < boxes.size(); ++i) {
     const auto &b = boxes[i];
-    if (kDfineLabels[b.cls] != "Formula") continue;
+    if (!is_formula_crop(b)) continue;
     const int x0 = std::clamp(static_cast<int>(b.x0), 0, w - 1), y0 = std::clamp(static_cast<int>(b.y0), 0, h - 1);
     const int x1 = std::clamp(static_cast<int>(std::ceil(b.x1)), x0 + 1, w);
     const int y1 = std::clamp(static_cast<int>(std::ceil(b.y1)), y0 + 1, h);
@@ -193,7 +199,7 @@ void copy_formula_crops_dev(const uint8_t *page_dev, int w, int h, PageWork &pw)
   const auto &boxes = pw.result.layout;
   for (size_t i = 0; i < boxes.size(); ++i) {
     const auto &b = boxes[i];
-    if (kDfineLabels[b.cls] != "Formula") continue;
+    if (!is_formula_crop(b)) continue;
     const int x0 = std::clamp(static_cast<int>(b.x0), 0, w - 1), y0 = std::clamp(static_cast<int>(b.y0), 0, h - 1);
     const int x1 = std::clamp(static_cast<int>(std::ceil(b.x1)), x0 + 1, w);
     const int y1 = std::clamp(static_cast<int>(std::ceil(b.y1)), y0 + 1, h);
@@ -212,10 +218,10 @@ void copy_extract_crops(const uint8_t *page, bool dev, int w, int h, ExtractMask
   const auto &boxes = pw.result.layout;
   for (size_t i = 0; i < boxes.size(); ++i) {
     const auto &b = boxes[i];
-    if (!(mask >> b.cls & 1u) || nested_image(boxes, i)) continue;  // a panel: the whole figure is cropped
+    if (!(mask & role_bit(b.role)) || nested_image(boxes, i)) continue;  // a panel: the whole figure is cropped
     // The area the crop may take once the text is known (crops.h): a table's / figure's with the boxes its
     // caption and notes may be in; trimmed after assembly. Other classes: the box with its margin.
-    const bool captioned = is_image_class(b.cls) || kDfineLabels[b.cls] == "Table";
+    const bool captioned = is_image_class(b.role) || b.role == Role::kTable;
     const Box4 c = captioned ? caption_search_box(boxes, i, w, h)
                              : margin_box(boxes, i, std::max(4.f, 0.01f * static_cast<float>(w)), w, h);
     const int x0 = std::clamp(static_cast<int>(c[0]), 0, w - 1), y0 = std::clamp(static_cast<int>(c[1]), 0, h - 1);
@@ -819,11 +825,11 @@ class PagePipeline::Impl {
     const PageGeometry g{W, H, d.dpi};
     const OcrPlan plan = plan_ocr(m_, job.rt, g, true);
     ResizeTable table;
-    table.add(lane.layout.resize_spec(W, H));
+    table.add(lane.layout_spec(W, H));
     if (plan.need_det && !plan.region_det) table.add(m_.det().resize_spec(W, H));
     launch_multi_resize(page, static_cast<size_t>(W) * 3, W, H, table, lane.stream);
     CUDA_CHECK(cudaEventRecord(lane.resized, lane.stream));
-    lane.layout.enqueue(lane.stream);
+    lane.layout_enqueue(lane.stream);
 
     PageResult &r = job.work.result;
     r.page = d.page;
@@ -913,7 +919,7 @@ class PagePipeline::Impl {
     doc.gpu.layout_wait_ms += ms_since(t_wait);
     PageWork &w = job.work;
     w.doc = &doc;
-    w.result.layout = lane.layout.collect();
+    w.result.layout = lane.layout_collect();
     w.result.ok = true;
     const bool live = !doc.failed.load();
     if (live && doc.formulas) {
@@ -1112,7 +1118,7 @@ class PagePipeline::Impl {
             }
           }
           for (const LayoutBox &b : r.layout) {
-            if (kDfineLabels[b.cls] != "Table") continue;
+            if (b.role != Role::kTable) continue;
             // Crop, deskew and count the rules first (CPU, cheap): a table without interior vertical
             // rules goes to LayoutNet without running the detector at all.
             CellCrop cc = prepare_crop(in.grey.data(), in.px_w, in.px_h, {b.x0, b.y0, b.x1, b.y1}, co);
@@ -1213,7 +1219,7 @@ class PagePipeline::Impl {
       std::vector<ImageLink> links;
       std::vector<size_t> ext_of;  // r.images[j] -> its pixels in w.ext_px (encoded after assembly)
       if (!w.ext_px.empty()) {
-        std::vector<int> n_kind(kDfineLabels.size(), 0);
+        std::vector<int> n_kind(kRoles, 0);
         std::vector<size_t> by_pos(w.ext_px.size());  // numbered top to bottom, then left to right
         for (size_t k = 0; k < by_pos.size(); ++k) by_pos[k] = k;
         std::stable_sort(by_pos.begin(), by_pos.end(), [&](size_t a, size_t b) {
@@ -1223,10 +1229,11 @@ class PagePipeline::Impl {
         for (const size_t k : by_pos) {
           const int li = w.ext_meta[k][0];
           const LayoutBox &b = r.layout[li];
-          ExtractedImage im{li, b.cls, 0, 0, 0, 0, 0, 0, {}, {}};
-          im.name = "p" + std::to_string(r.page + 1) + "-" + extract_kind(b.cls) + "-" + std::to_string(++n_kind[b.cls]) + ".png";
-          if (is_image_class(b.cls) || kDfineLabels[b.cls] == "Table")
-            links.push_back({li, d.extract_prefix + im.name, extract_kind(b.cls)});
+          ExtractedImage im{li, b.role, 0, 0, 0, 0, 0, 0, {}, {}};
+          im.name = "p" + std::to_string(r.page + 1) + "-" + extract_kind(b.role) + "-" +
+                    std::to_string(++n_kind[static_cast<size_t>(b.role)]) + ".png";
+          if (is_image_class(b.role) || b.role == Role::kTable)
+            links.push_back({li, d.extract_prefix + im.name, extract_kind(b.role)});
           r.images.push_back(std::move(im));
           ext_of.push_back(k);
         }
@@ -1260,7 +1267,7 @@ class PagePipeline::Impl {
           for (const auto &[key, j] : in_box[k]) box_text[k] += (box_text[k].empty() ? "" : " ") + r.lines[j].text;
         }
         for (size_t k = 0; k < r.layout.size(); ++k)
-          if ((is_image_class(r.layout[k].cls) && !nested_image(r.layout, k)) || kDfineLabels[r.layout[k].cls] == "Table") {
+          if ((is_image_class(r.layout[k].role) && !nested_image(r.layout, k)) || r.layout[k].role == Role::kTable) {
             ElementLinks el = link_captions(r.layout, k, box_text, r.width, r.height);
             if (!el.captions.empty() || !el.notes.empty()) r.element_links.push_back(std::move(el));
           }

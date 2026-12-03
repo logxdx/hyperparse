@@ -85,7 +85,7 @@ std::vector<PageLine> merge_into_lines(const std::vector<PageLine> &in, const st
       bool in_table = false;
       if (layout)
         for (const LayoutBox &b : *layout)
-          in_table |= kDfineToPP[b.cls] == std::string_view("table") && cx >= b.x0 && cx <= b.x1 && cy >= b.y0 && cy <= b.y1;
+          in_table |= b.role == Role::kTable && cx >= b.x0 && cx <= b.x1 && cy >= b.y0 && cy <= b.y1;
       bool beside = false;
       for (const PageLine &q : items)
         beside |= &q != &p && std::min(p.y1, q.y1) - std::max(p.y0, q.y0) >= 0.5f * h && (q.x1 <= p.x0 || q.x0 >= p.x1);
@@ -199,11 +199,12 @@ AssembledPage assemble_page(int page_index, int w, int h, const std::vector<Layo
   struct L { LayoutBox b; int cls; int src; };
   std::vector<L> lay;
   for (size_t i = 0; i < layout_in.size(); ++i)
-    lay.push_back({layout_in[i], pp_class_id(kDfineToPP[layout_in[i].cls]), static_cast<int>(i)});
+    lay.push_back({layout_in[i], pp_class_id(core_label(layout_in[i])), static_cast<int>(i)});
 
   // doc_title: on the first page, the Title whose lines are tallest (and clearly
-  // taller than other titles) in the top half of the page.
-  if (page_index == 0) {
+  // taller than other titles) in the top half of the page; not when the layout names one itself (V4).
+  const bool has_doc_title = std::any_of(layout_in.begin(), layout_in.end(), [](const LayoutBox &b) { return b.role == Role::kDocTitle; });
+  if (page_index == 0 && !has_doc_title) {
     int best = -1;
     float best_h = 0, second_h = 0;
     for (size_t i = 0; i < lay.size(); ++i) {
@@ -278,7 +279,7 @@ AssembledPage assemble_page(int page_index, int w, int h, const std::vector<Layo
     int best = -1;
     float best_ov = 0;
     for (size_t i = 0; i < layout_in.size(); ++i) {
-      if (kDfineLabels[layout_in[i].cls] != "Table" || src_to_new[i] < 0) continue;
+      if (layout_in[i].role != Role::kTable || src_to_new[i] < 0) continue;
       const LayoutBox &b = layout_in[i];
       const float ix = std::min(mt.x1, b.x1) - std::max(mt.x0, b.x0), iy = std::min(mt.y1, b.y1) - std::max(mt.y0, b.y0);
       if (ix <= 0 || iy <= 0) continue;
@@ -289,7 +290,7 @@ AssembledPage assemble_page(int page_index, int w, int h, const std::vector<Layo
     if (best >= 0 && best_ov >= 0.5f) by_region[best].push_back(&mt);
   }
   for (size_t i = 0; i < layout_in.size(); ++i) {
-    if (kDfineLabels[layout_in[i].cls] != "Table" || src_to_new[i] < 0) continue;
+    if (layout_in[i].role != Role::kTable || src_to_new[i] < 0) continue;
     hp::core::router::TableResult t;
     t.layout_id = src_to_new[i];
     t.box = res.layout[t.layout_id].box;

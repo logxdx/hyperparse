@@ -73,7 +73,7 @@ struct PageLimitError : std::invalid_argument {
 // One extracted layout region (ParseOptions::extract): its crop of the page as rendered, upright.
 struct ExtractedImage {
   int layout_index = -1;          // into PageResult::layout
-  int cls = 0;                    // D-FINE class
+  Role role = Role::kPicture;     // the region's role (layout_class.h)
   float x0 = 0, y0 = 0, x1 = 0, y1 = 0;  // the crop in page px (the layout box plus a margin, page_pipeline.cpp)
   int w = 0, h = 0;               // image size
   std::string name;               // file name, "p<page>-<kind>-<n>.png" (1-based)

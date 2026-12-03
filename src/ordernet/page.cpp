@@ -18,7 +18,7 @@ bool inside(const PageLine &l, const LayoutBox &r) {
   return r.contains((l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2);
 }
 
-bool is_class(const LayoutBox &b, std::string_view name) { return kDfineLabels[b.cls] == name; }
+bool is_role(const LayoutBox &b, Role r) { return b.role == r; }
 
 // A line of running text: >= 25 characters, >= 4 spaces, and lower-case letters for most of its
 // letters (table cells are short, numeric or capitalised).
@@ -158,7 +158,7 @@ PageOrder order_page(OrderNet &net, cudaStream_t stream, int w, int h, const std
   std::vector<char> dropped(n_lines, 0);
   std::vector<int> header, footer;
   for (const LayoutBox &r : layout) {
-    const bool head = is_class(r, "Page-header"), foot = is_class(r, "Page-footer");
+    const bool head = is_role(r, Role::kPageHeader), foot = is_role(r, Role::kPageFooter);
     if (!head && !foot) continue;
     for (int i = 0; i < n_lines; ++i)
       if (!dropped[i] && inside(lines[i], r)) {
@@ -296,7 +296,7 @@ PageOrder order_page(OrderNet &net, cudaStream_t stream, int w, int h, const std
   for (int j = 0; j < n; ++j) {
     if (src[j] < 0) continue;
     for (const LayoutBox &r : layout) {
-      const bool fn = is_class(r, "Footnote"), cap = is_class(r, "Caption");
+      const bool fn = is_role(r, Role::kFootnote) || is_role(r, Role::kNote), cap = is_role(r, Role::kCaption);
       if ((fn || cap) && inside(lines[src[j]], r)) {
         floats[j] = fn ? kFootnote : kCaption;
         break;

@@ -58,14 +58,15 @@ ModelSet::ModelSet(const ModelConfig &cfg) : cfg_(cfg) {
     m = now;
   };
   auto t = Clock::now();
-  // Experiment: HP_LAYOUT=v3 runs PP-DocLayoutV3 in place of D-FINE (its plan must be in the models dir).
-  const char *lay_env = std::getenv("HP_LAYOUT");
-  const int pp = lay_env && std::string(lay_env) == "v3" ? 3 : lay_env && std::string(lay_env) == "v4" ? 4 : 0;
-  const std::string pp_plan = d + "/" + (pp == 4 ? kLayoutV4Plan : kLayoutV3Plan);
+  // The V4 pipeline: PP-DocLayoutV4 in place of D-FINE, and its reading order in place of OrderNet's.
+  const bool v4 = cfg_.layout == "v4";
+  if (v4) cfg_.ordernet = false;
+  const std::string v4_plan = d + "/" + kLayoutV4Plan;
   for (auto &lane : lanes_) {
     lane = std::make_unique<LayoutLane>();
-    if (pp) {
-      if (!lane->layout.load_pp(pp_plan, kLayoutV3Size, pp)) throw std::runtime_error("PP-DocLayout load failed: " + pp_plan);
+    lane->v4 = v4;
+    if (v4) {
+      if (!lane->layout_v4.load(v4_plan, kLayoutV4Size)) throw std::runtime_error("PP-DocLayoutV4 load failed: " + v4_plan);
     } else if (!lane->layout.load(dfine, kLayoutSize)) {
       throw std::runtime_error("D-FINE load failed: " + dfine);
     }
@@ -184,11 +185,11 @@ void ModelSet::warmup() {
     uint8_t *page = L.page_buffer(bytes);
     CUDA_CHECK(cudaMemcpyAsync(page, px.data(), bytes, cudaMemcpyHostToDevice, L.stream));
     ResizeTable table;
-    table.add(L.layout.resize_spec(W, H));
+    table.add(L.layout_spec(W, H));
     if (det_) table.add(det_->resize_spec(W, H));
     launch_multi_resize(page, static_cast<size_t>(W) * 3, W, H, table, L.stream);
     CUDA_CHECK(cudaEventRecord(L.resized, L.stream));
-    L.layout.enqueue(L.stream);
+    L.layout_enqueue(L.stream);
 
     if (det_) {
       CUDA_CHECK(cudaStreamWaitEvent(ocr_stream_, L.resized));
@@ -218,7 +219,7 @@ void ModelSet::warmup() {
       (void)det_->run(ocr_stream_);
     }
     L.stream.sync();
-    (void)L.layout.collect();
+    (void)L.layout_collect();
   }
 
   if (formula_) {

@@ -21,6 +21,7 @@ struct ModelNeeds {
   std::string det_tier = "tiny";  // PP-OCRv6 text detector: tiny | small | medium
   std::string rec_tier = "tiny";  // PP-OCRv6 text recognizer: tiny | small | medium
   std::string fine_tier = {};     // det + rec tier for pages of small print (ModelConfig::fine_tier); "" = none
+  std::string layout = "dfine";   // layout engine: dfine | v4 (ModelConfig::layout)
 };
 
 // Returns a directory for ModelConfig::dir holding every plan and asset `needs`

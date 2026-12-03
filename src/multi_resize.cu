@@ -22,6 +22,36 @@ __device__ __forceinline__ float bilinear(const uint8_t *__restrict__ src, size_
   return top * (1.f - ay) + bot * ay;
 }
 
+// OpenCV's cubic kernel weights (interpolateCubic, A = -0.75) for fraction t.
+__device__ __forceinline__ void cubic_w(float t, float w[4]) {
+  constexpr float A = -0.75f;
+  w[0] = ((A * (t + 1) - 5 * A) * (t + 1) + 8 * A) * (t + 1) - 4 * A;
+  w[1] = ((A + 2) * t - (A + 3)) * t * t + 1;
+  w[2] = ((A + 2) * (1 - t) - (A + 3)) * (1 - t) * (1 - t) + 1;
+  w[3] = 1.f - w[0] - w[1] - w[2];
+}
+
+// cv2.resize INTER_CUBIC on a u8 image: 4 x 4 taps around floor(f), indices clamped to the image, the sum rounded and
+// saturated to u8.
+__device__ __forceinline__ float bicubic(const uint8_t *__restrict__ src, size_t step, int sw, int sh, int c, float fx,
+                                         float fy) {
+  const int ix = (int)floorf(fx), iy = (int)floorf(fy);
+  float wx[4], wy[4];
+  cubic_w(fx - ix, wx);
+  cubic_w(fy - iy, wy);
+  float acc = 0.f;
+#pragma unroll
+  for (int j = 0; j < 4; ++j) {
+    const int yy = min(max(iy - 1 + j, 0), sh - 1);
+    const uint8_t *row = src + (size_t)yy * step;
+    float r = 0.f;
+#pragma unroll
+    for (int i = 0; i < 4; ++i) r += wx[i] * row[min(max(ix - 1 + i, 0), sw - 1) * 3 + c];
+    acc += wy[j] * r;
+  }
+  return fminf(fmaxf(rintf(acc), 0.f), 255.f);
+}
+
 __global__ void __launch_bounds__(256)
 multi_resize_kernel(const uint8_t *__restrict__ src, size_t step, int sw, int sh,
                     const __grid_constant__ ResizeTable table) {
@@ -37,7 +67,9 @@ multi_resize_kernel(const uint8_t *__restrict__ src, size_t step, int sw, int sh
   const size_t idx = (size_t)y * o.out_w + x;
 #pragma unroll
   for (int c = 0; c < 3; ++c) {
-    const float v = inside ? bilinear(src, step, sw, sh, o.src_ch[c], sx, sy) : o.fill;
+    const float v = !inside ? o.fill
+                    : o.interp == 1 ? bicubic(src, step, sw, sh, o.src_ch[c], sx, sy)
+                                    : bilinear(src, step, sw, sh, o.src_ch[c], sx, sy);
     o.dst[c * plane + idx] = (v * (1.f / 255.f) - o.mean[c]) * o.inv_std[c];
   }
 }
@@ -76,11 +108,12 @@ ResizeOut dfine_spec(int w, int h, int size, float *dst, Letterbox &lb) {
   return o;
 }
 
-ResizeOut stretch_spec(int size, float *dst) {
+ResizeOut v4_spec(int size, float *dst) {
   ResizeOut o;
   o.dst = dst;
   o.out_w = o.out_h = o.rw = o.rh = size;
-  return o;  // RGB from BGR source, mean 0 / std 1: the defaults
+  o.interp = 1;
+  return o;  // RGB from BGR source, /255, mean 0 / std 1: the defaults
 }
 
 ResizeOut det_spec(int w, int h, int max_side, float *dst) {

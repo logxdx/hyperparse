@@ -19,6 +19,9 @@ struct ResizeOut {
   int src_ch[3] = {2, 1, 0};  // source channel feeding output channel c (source is BGR)
   float mean[3] = {0, 0, 0};  // after /255, output channel order
   float inv_std[3] = {1, 1, 1};
+  // 0: bilinear (OpenCV INTER_LINEAR); 1: bicubic as OpenCV INTER_CUBIC on u8 images (A = -0.75, half-pixel centres,
+  // edge clamp, no antialiasing, the result rounded and clamped to 0..255 as cv2.resize returns it).
+  int interp = 0;
 };
 
 inline constexpr int kMaxResizeOuts = 4;
@@ -51,8 +54,9 @@ struct Letterbox {
 };
 ResizeOut dfine_spec(int w, int h, int size, float *dst, Letterbox &lb);
 
-// PP-DocLayoutV3: the page stretched to size x size (no aspect kept), RGB, /255.
-ResizeOut stretch_spec(int size, float *dst);
+// PP-DocLayoutV4 (PaddleX preprocessing, inference.yml): the page stretched to size x size (keep_ratio false) by
+// cv2.resize INTER_CUBIC, RGB, /255 (mean 0, std 1).
+ResizeOut v4_spec(int size, float *dst);
 
 // PP-OCR det: keep ratio, long side <= max_side, each side round()ed to x32
 // (min 32), BGR, ImageNet mean/std.

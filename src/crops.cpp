@@ -11,15 +11,12 @@ float area(float x0, float y0, float x1, float y1) { return std::max(0.f, x1 - x
 float inter(const LayoutBox &a, const LayoutBox &b) {
   return area(std::max(a.x0, b.x0), std::max(a.y0, b.y0), std::min(a.x1, b.x1), std::min(a.y1, b.y1));
 }
-std::string_view cls_of(const LayoutBox &b) {
-  return b.cls >= 0 && b.cls < static_cast<int>(kDfineLabels.size()) ? kDfineLabels[b.cls] : std::string_view{};
-}
-bool is_table(const LayoutBox &b) { return cls_of(b) == "Table"; }
+bool is_table(const LayoutBox &b) { return b.role == Role::kTable; }
 // Boxes that are never a caption or a note.
 bool never_caption(const LayoutBox &b) {
-  const std::string_view c = cls_of(b);
-  return c == "Table" || c == "Picture" || c == "Chemical Structure" || c == "Stamp" || c == "Formula" ||
-         c == "Page-header" || c == "Page-footer";
+  const Role r = b.role;
+  return r == Role::kTable || is_image_role(r) || r == Role::kFormula || r == Role::kFormulaNumber ||
+         r == Role::kInlineFormula || is_furniture(r);
 }
 
 std::string_view skip_ws(std::string_view t) {
@@ -75,10 +72,7 @@ Box4 margin_box(const std::vector<LayoutBox> &boxes, size_t i, float margin, int
 
 bool nested_image(const std::vector<LayoutBox> &boxes, size_t i) {
   const LayoutBox &e = boxes[i];
-  auto img = [](const LayoutBox &b) {
-    const std::string_view c = cls_of(b);
-    return c == "Picture" || c == "Chemical Structure" || c == "Stamp";
-  };
+  auto img = [](const LayoutBox &b) { return is_image_role(b.role); };
   if (!img(e)) return false;
   const float ea = area(e.x0, e.y0, e.x1, e.y1);
   for (size_t k = 0; k < boxes.size(); ++k) {
@@ -170,7 +164,7 @@ ElementLinks link_captions(const std::vector<LayoutBox> &boxes, size_t i, const 
     const int ck = caption_kind(text(k));
     if (ck == own || ck == 3) return 2;
     if (ck == other) return 0;
-    return cls_of(boxes[k]) == "Caption" ? 1 : 0;
+    return boxes[k].role == Role::kCaption ? 1 : 0;
   };
   // The nearest box on a side, stepping over short boxes in front of it ("(a)", axis labels): up to 4.
   auto first = [&](const std::vector<std::pair<float, int>> &side) {
@@ -188,7 +182,7 @@ ElementLinks link_captions(const std::vector<LayoutBox> &boxes, size_t i, const 
     for (const auto &[gap, k] : first(side)) {
       if (gap > 0.08f * H) break;
       int sc = score(k);
-      if (s == 2 && cls_of(boxes[k]) != "Caption" && sc < 2) sc = 0;  // beside: a Caption box or a numbered caption
+      if (s == 2 && boxes[k].role != Role::kCaption && sc < 2) sc = 0;  // beside: a Caption box or a numbered caption
       const int pref = s == 2 ? 0 : ((own == 1) == (s == 0) ? 2 : 1);  // tables: caption above; figures: below
       const std::tuple<int, int, float> key{sc, pref, -gap};
       if (sc && (cap < 0 || key > best)) best = key, cap = k;
@@ -201,7 +195,7 @@ ElementLinks link_captions(const std::vector<LayoutBox> &boxes, size_t i, const 
     const bool up = cb.y1 <= e.y0 + 0.02f * H;
     for (size_t k = 0; k < boxes.size(); ++k) {
       const LayoutBox &o = boxes[k];
-      if (static_cast<int>(k) == cap || k == i || cls_of(o) != "Caption" || (o.y1 <= e.y0 + 0.02f * H) != up) continue;
+      if (static_cast<int>(k) == cap || k == i || o.role != Role::kCaption || (o.y1 <= e.y0 + 0.02f * H) != up) continue;
       const bool v = std::min(o.y1, cb.y1) - std::max(o.y0, cb.y0) > 0.5f * std::min(o.y1 - o.y0, cb.y1 - cb.y0);
       const float hgap = std::max(o.x0 - cb.x1, cb.x0 - o.x1), vgap = std::max(o.y0 - cb.y1, cb.y0 - o.y1);
       if ((v && hgap < 0.05f * W) || (hov(o) && vgap >= 0 && vgap < 0.015f * H)) out.captions.push_back(static_cast<int>(k));
@@ -219,8 +213,8 @@ ElementLinks link_captions(const std::vector<LayoutBox> &boxes, size_t i, const 
     for (const auto &[y0, k] : v) {
       if (y0 < start - 2) continue;
       if (y0 - last > 0.04f * H) break;
-      const std::string_view c = cls_of(boxes[k]);
-      if (!(c == "Footnote" || (c == "Text" && note_like(text(k))))) break;
+      const Role c = boxes[k].role;
+      if (!(c == Role::kFootnote || c == Role::kNote || (c == Role::kText && note_like(text(k))))) break;
       out.notes.push_back(k);
       last = boxes[k].y1;
       if (out.notes.size() >= 4) break;

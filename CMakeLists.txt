@@ -133,6 +133,8 @@ add_library(hp_core STATIC
   src/orient.cpp
   src/table_cells.cpp
   src/table_cells.cu
+  src/layout_class.cpp
+  src/layout_v4.cpp
   src/script_router.cpp
   src/script_router.cu
   src/ocr_style.cpp
@@ -233,6 +235,9 @@ add_executable(rec_engine_bench tests/rec_engine_bench.cpp)
 target_link_libraries(rec_engine_bench PRIVATE hp_core)
 target_compile_options(rec_engine_bench PRIVATE -O2 -Wall -Wextra)
 set_target_properties(rec_engine_bench PROPERTIES BUILD_RPATH "${TRT_LIB_DIR};${PDFIUM_DIR}/lib")
+add_executable(resize_check tests/resize_check.cpp)
+target_link_libraries(resize_check PRIVATE hp_core)
+set_target_properties(resize_check PROPERTIES BUILD_RPATH "${TRT_LIB_DIR};${PDFIUM_DIR}/lib")
 add_executable(table_cells_test tests/table_cells_test.cpp)
 target_link_libraries(table_cells_test PRIVATE hp_core)
 target_compile_options(table_cells_test PRIVATE -O2 -Wall -Wextra)

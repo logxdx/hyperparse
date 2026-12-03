@@ -434,13 +434,12 @@ std::vector<PlanSpec> make_specs() {
   PlanSpec dfine{"dfine_960_fp16.onnx", "dfine_960_fp16bb.plan", ModelGroup::kLayout,
                  {{fixed("images", {1, 3, 960, 960})}}};
   dfine.fp16_scopes = {"/model/backbone/"};
+  dfine.variant = "dfine";  // the layout engine (ModelNeeds::layout); not part of the plan key
   s.push_back(dfine);
   // PP-DocLayoutV3 (experiment, HP_LAYOUT=v3): built only in a models dir that holds its ONNX.
-  PlanSpec v3{kLayoutV3Onnx, kLayoutV3Plan, ModelGroup::kLayout, {{fixed("images", {1, 3, 800, 800})}}};
-  v3.optional = v3.local_only = true;
-  s.push_back(v3);
   PlanSpec v4{kLayoutV4Onnx, kLayoutV4Plan, ModelGroup::kLayout, {{fixed("images", {1, 3, 800, 800})}}};
   v4.optional = v4.local_only = true;
+  v4.variant = "v4";
   s.push_back(v4);
   // PP-FormulaNet-S: FP32 encoder + prep, FP16 decoder step (see src/formula.cu), batch <= 8. The
   // step takes its self-attention KV at 64..1056 slots (the slots in use, see pad_length_axis).

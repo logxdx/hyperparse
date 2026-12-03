@@ -19,14 +19,19 @@ std::string squash(std::string_view s) {  // lower case, no '-', '_' or spaces
   return o;
 }
 
-int class_id(std::string_view name) {
+// A D-FINE class name, V4 class name or role name -> its role (-1: unknown).
+int role_id(std::string_view name) {
   const std::string want = squash(name);
   for (size_t i = 0; i < kDfineLabels.size(); ++i)
-    if (squash(kDfineLabels[i]) == want) return static_cast<int>(i);
+    if (squash(kDfineLabels[i]) == want) return static_cast<int>(dfine_role(static_cast<int>(i)));
+  for (size_t i = 0; i < kPPLabels.size(); ++i)
+    if (squash(kPPLabels[i]) == want) return static_cast<int>(pp_role(static_cast<int>(i), 0.f, 1.f));
+  for (size_t i = 0; i < kRoleNames.size(); ++i)
+    if (squash(kRoleNames[i]) == want) return static_cast<int>(i);
   return -1;
 }
 
-ExtractMask bit(std::string_view name) { return ExtractMask{1} << class_id(name); }
+ExtractMask bit(Role r) { return role_bit(r); }
 
 void put32(std::string &s, uint32_t v) {
   for (int k = 3; k >= 0; --k) s.push_back(static_cast<char>((v >> (8 * k)) & 0xff));
@@ -44,7 +49,7 @@ void chunk(std::string &png, const char *type, const std::string &data) {
 }  // namespace
 
 ExtractMask parse_extract(const std::string &spec) {
-  const ExtractMask images = bit("Picture") | bit("Chemical Structure") | bit("Stamp");
+  const ExtractMask images = bit(Role::kPicture) | bit(Role::kChart) | bit(Role::kChem) | bit(Role::kStamp);
   ExtractMask m = 0;
   size_t p = 0;
   while (p <= spec.size()) {
@@ -54,29 +59,24 @@ ExtractMask parse_extract(const std::string &spec) {
     p = q + 1;
     if (item.empty() || item == "none") continue;
     if (item == "images" || item == "image" || item == "pictures") m |= images;
-    else if (item == "tables") m |= bit("Table");
-    else if (item == "formulas") m |= bit("Formula");
-    else if (item == "all") m |= images | bit("Table") | bit("Formula");
-    else if (item == "code") m |= bit("Code Block");
-    else if (const int c = class_id(item); c >= 0) m |= ExtractMask{1} << c;
+    else if (item == "tables") m |= bit(Role::kTable);
+    else if (item == "formulas") m |= bit(Role::kFormula);
+    else if (item == "all") m |= images | bit(Role::kTable) | bit(Role::kFormula);
+    else if (item == "code") m |= bit(Role::kCode);
+    else if (const int c = role_id(item); c >= 0) m |= ExtractMask{1} << c;
     else
       throw std::invalid_argument("extract: unknown \"" + item +
                                   "\" (images, tables, formulas, all, or a layout class: picture, table, formula, "
                                   "chemical-structure, stamp, code-block, title, text, caption, footnote, "
-                                  "page-header, page-footer)");
+                                  "page-header, page-footer; V4: chart, seal, doc-title, ...)");
   }
   return m;
 }
 
-bool is_image_class(int cls) {
-  if (cls < 0 || cls >= static_cast<int>(kDfineLabels.size())) return false;
-  const std::string_view l = kDfineLabels[cls];
-  return l == "Picture" || l == "Chemical Structure" || l == "Stamp";
-}
-
-std::string extract_kind(int cls) {
+std::string extract_kind(Role r) {
+  if (r == Role::kCode) return "code-block";  // D-FINE's slug
   std::string s;
-  for (char c : kDfineLabels[cls]) s.push_back(c == ' ' ? '-' : static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+  for (char c : role_name(r)) s.push_back(c == '_' ? '-' : c);
   return s;
 }
 

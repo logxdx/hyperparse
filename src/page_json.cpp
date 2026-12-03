@@ -9,20 +9,25 @@ const char *route_name(int k) { return k == kNative ? "native" : k == kPartial ?
 
 namespace {
 
-const char *element_kind(int cls) {
-  const std::string_view c = cls >= 0 && cls < static_cast<int>(kDfineLabels.size()) ? kDfineLabels[cls] : "";
-  if (c == "Picture") return "figure";
-  if (c == "Table") return "table";
-  if (c == "Formula") return "formula";
-  if (c == "Caption") return "caption";
-  if (c == "Footnote") return "footnote";
-  if (c == "Title") return "heading";
-  if (c == "Code Block") return "code";
-  if (c == "Page-header") return "page_header";
-  if (c == "Page-footer") return "page_footer";
-  if (c == "Stamp") return "stamp";
-  if (c == "Chemical Structure") return "chemical_structure";
-  return "text";
+const char *element_kind(Role r) {
+  switch (r) {
+    case Role::kPicture: return "figure";
+    case Role::kChart: return "chart";
+    case Role::kTable: return "table";
+    case Role::kFormula: return "formula";
+    case Role::kInlineFormula: return "inline_formula";
+    case Role::kFormulaNumber: return "formula_number";
+    case Role::kCaption: return "caption";
+    case Role::kFootnote: return "footnote";
+    case Role::kNote: return "note";
+    case Role::kTitle: case Role::kDocTitle: case Role::kReference: return "heading";
+    case Role::kCode: return "code";
+    case Role::kPageHeader: return "page_header";
+    case Role::kPageFooter: return "page_footer";
+    case Role::kStamp: return "stamp";
+    case Role::kChem: return "chemical_structure";
+    default: return "text";
+  }
 }
 
 }  // namespace
@@ -47,7 +52,7 @@ nlohmann::json elements_json(const PageResult &p) {
   nlohmann::json out = nlohmann::json::array();
   for (int k : idx) {
     const LayoutBox &b = p.layout[k];
-    nlohmann::json e = {{"id", k}, {"kind", element_kind(b.cls)}, {"cls", kDfineLabels[b.cls]}, {"score", b.score},
+    nlohmann::json e = {{"id", k}, {"kind", element_kind(b.role)}, {"cls", label_of(b)}, {"score", b.score},
                         {"bbox", {b.x0, b.y0, b.x1, b.y1}}};
     if (b.pp_cls >= 0) e["pp"] = kPPLabels[b.pp_cls];
     if (b.shaped) e["poly"] = b.poly;
@@ -76,9 +81,10 @@ nlohmann::json page_to_json(const PageResult &p, bool with_markdown, bool image_
   if (!p.ok) return {{"page", p.page}, {"error", p.error}};
   nlohmann::json lay = nlohmann::json::array();
   for (const auto &b : p.layout) {
-    nlohmann::json j = {{"cls", kDfineLabels[b.cls]}, {"pp", b.pp_cls >= 0 ? kPPLabels[b.pp_cls] : kDfineToPP[b.cls]},
+    nlohmann::json j = {{"cls", label_of(b)}, {"pp", core_label(b)}, {"role", role_name(b.role)},
                         {"score", b.score}, {"bbox", {b.x0, b.y0, b.x1, b.y1}}};
-    if (!b.poly.empty()) j["poly"] = b.poly, j["shaped"] = b.shaped;  // PP-DocLayoutV3's region outline
+    if (b.order >= 0) j["order"] = b.order;  // V4's reading order rank
+    if (!b.poly.empty()) j["poly"] = b.poly, j["shaped"] = b.shaped;  // V4's quad
     lay.push_back(std::move(j));
   }
   nlohmann::json lines = nlohmann::json::array();
@@ -115,7 +121,9 @@ nlohmann::json page_to_json(const PageResult &p, bool with_markdown, bool image_
   if (!p.images.empty()) {
     nlohmann::json images = nlohmann::json::array();
     for (const ExtractedImage &im : p.images) {
-      nlohmann::json ij = {{"layout", im.layout_index}, {"cls", kDfineLabels[im.cls]}, {"kind", extract_kind(im.cls)},
+      const std::string_view lab = im.layout_index >= 0 && im.layout_index < static_cast<int>(p.layout.size())
+                                       ? label_of(p.layout[static_cast<size_t>(im.layout_index)]) : role_name(im.role);
+      nlohmann::json ij = {{"layout", im.layout_index}, {"cls", lab}, {"kind", extract_kind(im.role)},
                            {"bbox", {im.x0, im.y0, im.x1, im.y1}}, {"w", im.w}, {"h", im.h}, {"file", im.name}};
       if (image_data) ij["png_base64"] = base64(im.png);
       images.push_back(std::move(ij));

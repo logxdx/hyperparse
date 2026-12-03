@@ -92,6 +92,7 @@ bool needed(const PlanSpec &s, const ModelNeeds &n) {
     return false;
   if (s.variant.empty()) return true;
   if (s.group == ModelGroup::kOcr) return s.variant == (n.rec_probs ? "probs" : "logits");
+  if (s.group == ModelGroup::kLayout) return s.variant == n.layout;
   return s.variant == (s.group == ModelGroup::kTables ? n.tables_precision : n.order_precision);
 }
 
