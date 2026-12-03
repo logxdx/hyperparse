@@ -1241,7 +1241,7 @@ class PagePipeline::Impl {
       const auto t = Clock::now();
       AssembledPage page = assemble_page(r.page, r.width, r.height, r.layout, w.items, merge_into_lines(w.items, &r.layout),
                                          r.formulas, model_tables, d.ordernet ? &m_.ordernet() : nullptr,
-                                         m_.order_stream(), links);
+                                         m_.order_stream(), links, m_.config().layout == "v4");
       const double ams = ms_since(t);
       st.assemble_ms += ams;
       if (page.ordered_by_model) ++st.order_pages, st.order_ms += ams;

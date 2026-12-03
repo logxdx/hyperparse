@@ -11,6 +11,7 @@
 #include "style_md.h"
 #include "table_fix.h"
 #include "table_grid.h"
+#include "tablenet/text.h"
 #include "ordernet/page.h"
 #include "core/pipeline/pipeline_result.h"
 #include "core/pipeline/reading_order_util.h"
@@ -31,6 +32,77 @@ hp::core::Box quad(float x0, float y0, float x1, float y1) {
 }
 
 bool center_in(const PageLine &l, const LayoutBox &b) { return b.contains(0.5f * (l.x0 + l.x1), 0.5f * (l.y0 + l.y1)); }
+
+// UTF-8 byte offset of every codepoint (and the end).
+std::vector<size_t> cp_offsets(const std::string &s) {
+  std::vector<size_t> o;
+  for (size_t i = 0; i < s.size(); ++i)
+    if ((static_cast<unsigned char>(s[i]) & 0xC0) != 0x80) o.push_back(i);
+  o.push_back(s.size());
+  return o;
+}
+
+// V4 inline formulas: each formula's LaTeX replaces the words it covers in the line it sits on (vertical overlap >=
+// half the smaller height, at least 30% of the box across the line). The covered characters are estimated from the
+// box's place along the line, widened to whole words (trailing . , ; : stay outside); ranges are taken on the
+// original text and applied right to left. Style runs inside a replaced range go, later ones shift.
+void splice_inline_formulas(std::vector<PageLine> &lines, const std::vector<LayoutBox> &layout,
+                            const std::vector<PageFormula> &formulas) {
+  struct Cut { size_t a, b; std::string latex; };
+  std::vector<std::vector<Cut>> cuts(lines.size());
+  for (const PageFormula &f : formulas) {
+    if (f.layout_index < 0 || f.layout_index >= static_cast<int>(layout.size())) continue;
+    const LayoutBox &fb = layout[static_cast<size_t>(f.layout_index)];
+    if (fb.role != Role::kInlineFormula) continue;
+    std::string latex = f.latex;
+    std::erase(latex, '$');
+    while (!latex.empty() && std::isspace(static_cast<unsigned char>(latex.back()))) latex.pop_back();
+    while (!latex.empty() && std::isspace(static_cast<unsigned char>(latex.front()))) latex.erase(latex.begin());
+    if (latex.empty() || latex.back() == '\\') continue;  // a broken read keeps the line's own text
+    if (std::count(latex.begin(), latex.end(), '{') != std::count(latex.begin(), latex.end(), '}')) continue;
+    for (size_t li = 0; li < lines.size(); ++li) {
+      const PageLine &ln = lines[li];
+      const float lw = ln.x1 - ln.x0;
+      if (lw <= 1.f) continue;
+      const float ov = std::min(ln.y1, fb.y1) - std::max(ln.y0, fb.y0);
+      if (ov < 0.5f * std::min(ln.y1 - ln.y0, fb.y1 - fb.y0)) continue;
+      const float ox = std::min(ln.x1, fb.x1) - std::max(ln.x0, fb.x0);
+      if (ox < 0.3f * (fb.x1 - fb.x0)) continue;
+      const std::vector<size_t> off = cp_offsets(ln.text);
+      const size_t n = off.size() - 1;
+      if (!n) continue;
+      auto at = [&](size_t k) { return ln.text[off[k]]; };
+      size_t a = static_cast<size_t>(std::clamp(std::floor((std::max(fb.x0, ln.x0) - ln.x0) / lw * n), 0.f, static_cast<float>(n)));
+      size_t b = static_cast<size_t>(std::clamp(std::ceil((std::min(fb.x1, ln.x1) - ln.x0) / lw * n), static_cast<float>(a), static_cast<float>(n)));
+      while (a > 0 && at(a - 1) != ' ') --a;
+      while (b < n && at(b) != ' ') ++b;
+      while (b > a && (at(b - 1) == '.' || at(b - 1) == ',' || at(b - 1) == ';' || at(b - 1) == ':')) --b;
+      while (a < b && at(a) == ' ') ++a;
+      if (b > a) cuts[li].push_back({off[a], off[b], latex});
+      break;
+    }
+  }
+  for (size_t li = 0; li < lines.size(); ++li) {
+    auto &cs = cuts[li];
+    if (cs.empty()) continue;
+    std::ranges::sort(cs, {}, &Cut::a);
+    std::vector<Cut> kept;  // overlapping ranges: the first
+    for (Cut &c : cs)
+      if (kept.empty() || c.a >= kept.back().b) kept.push_back(std::move(c));
+    PageLine &ln = lines[li];
+    for (auto it = kept.rbegin(); it != kept.rend(); ++it) {
+      const std::string rep = "$" + it->latex + "$";
+      const long delta = static_cast<long>(rep.size()) - static_cast<long>(it->b - it->a);
+      ln.text.replace(it->a, it->b - it->a, rep);
+      std::vector<StyleRun> st;
+      for (StyleRun r : ln.styles) {
+        if (r.e <= it->a) st.push_back(r);
+        else if (r.b >= it->b) r.b = static_cast<uint32_t>(r.b + delta), r.e = static_cast<uint32_t>(r.e + delta), st.push_back(r);
+      }
+      ln.styles = std::move(st);
+    }
+  }
+}
 
 }  // namespace
 
@@ -193,13 +265,16 @@ std::vector<PageLine> merge_into_lines(const std::vector<PageLine> &in, const st
 AssembledPage assemble_page(int page_index, int w, int h, const std::vector<LayoutBox> &layout_in,
                             const std::vector<PageLine> &items, std::vector<PageLine> lines,
                             const std::vector<PageFormula> &formulas, const std::vector<ModelTable> &model_tables,
-                            on::OrderNet *ordernet, void *stream, const std::vector<ImageLink> &images) {
+                            on::OrderNet *ordernet, void *stream, const std::vector<ImageLink> &images, bool v4) {
   AssembledPage page;
-  // ── layout in the PP vocabulary ──
-  struct L { LayoutBox b; int cls; int src; };
+  if (v4) splice_inline_formulas(lines, layout_in, formulas);
+  // ── layout in the PP vocabulary ── (key: the V4 reading order; inline formulas live inside their lines)
+  struct L { LayoutBox b; int cls; int src; double key = 0; };
   std::vector<L> lay;
-  for (size_t i = 0; i < layout_in.size(); ++i)
-    lay.push_back({layout_in[i], pp_class_id(core_label(layout_in[i])), static_cast<int>(i)});
+  for (size_t i = 0; i < layout_in.size(); ++i) {
+    if (v4 && layout_in[i].role == Role::kInlineFormula) continue;
+    lay.push_back({layout_in[i], pp_class_id(core_label(layout_in[i])), static_cast<int>(i), static_cast<double>(layout_in[i].order)});
+  }
 
   // doc_title: on the first page, the Title whose lines are tallest (and clearly
   // taller than other titles) in the top half of the page; not when the layout names one itself (V4).
@@ -230,9 +305,122 @@ AssembledPage assemble_page(int page_index, int w, int h, const std::vector<Layo
     for (const auto &f : lay)
       // Only numbers OUTSIDE the formula box: inside it the formula model reads "(n)" itself.
       if (f.cls == formula_cls && cy >= f.b.y0 && cy <= f.b.y1 && ln.x0 >= f.b.x1 - 2.f) {
-        lay.push_back({LayoutBox{0, 1.f, ln.x0, ln.y0, ln.x1, ln.y1}, pp_class_id("formula_number"), -1});
+        lay.push_back({LayoutBox{0, 1.f, ln.x0, ln.y0, ln.x1, ln.y1}, pp_class_id("formula_number"), -1, f.key + 0.25});
         break;
       }
+  }
+
+  if (v4) {
+    // Lines in no region: consecutive ones (stacked, overlapping across, under 0.8 line heights apart) form a text
+    // region placed right after the region nearest to it.
+    std::vector<int> orph;
+    for (size_t i = 0; i < lines.size(); ++i) {
+      const float cx = 0.5f * (lines[i].x0 + lines[i].x1), cy = 0.5f * (lines[i].y0 + lines[i].y1);
+      if (std::none_of(lay.begin(), lay.end(), [&](const L &r) { return r.b.contains(cx, cy); })) orph.push_back(static_cast<int>(i));
+    }
+    std::stable_sort(orph.begin(), orph.end(), [&](int a, int b) { return lines[a].y0 < lines[b].y0; });
+    std::vector<std::array<float, 4>> groups;
+    for (int i : orph) {
+      const PageLine &l = lines[static_cast<size_t>(i)];
+      const float lh = l.y1 - l.y0;
+      bool joined = false;
+      for (auto &g : groups)
+        if (l.y0 - g[3] < 0.8f * lh && l.y0 >= g[1] && std::min(l.x1, g[2]) - std::max(l.x0, g[0]) > 0) {
+          g = {std::min(g[0], l.x0), g[1], std::max(g[2], l.x1), std::max(g[3], l.y1)};
+          joined = true;
+          break;
+        }
+      if (!joined) groups.push_back({l.x0, l.y0, l.x1, l.y1});
+    }
+    const size_t n_real = lay.size();
+    for (const auto &g : groups) {
+      LayoutBox gb{-1, 1.f, g[0], g[1], g[2], g[3]};
+      gb.pp_cls = 22, gb.role = Role::kText;  // text
+      double key = 1e6 + g[1];
+      float best = 1e30f;
+      for (size_t k = 0; k < n_real; ++k) {
+        const LayoutBox &r = lay[k].b;
+        const float dx = std::max({0.f, r.x0 - g[2], g[0] - r.x1}), dy = std::max({0.f, r.y0 - g[3], g[1] - r.y1});
+        const float d = dx * dx + dy * dy;
+        if (d < best) best = d, key = lay[k].key + 0.5 + 1e-6 * g[1];
+      }
+      lay.push_back({gb, pp_class_id("text"), -1, key});
+    }
+    // Headings: a text region of one or two lines that does not end a sentence and stands out as a heading does
+    // (wholly bold, letters clearly taller than the page's body text, or one ALL-CAPS line), as OrderNet's page
+    // assembly decides it for its text blocks.
+    auto members = [&](const LayoutBox &b) {
+      std::vector<int> m;
+      for (size_t i = 0; i < lines.size(); ++i)
+        if (b.contains(0.5f * (lines[i].x0 + lines[i].x1), 0.5f * (lines[i].y0 + lines[i].y1))) m.push_back(static_cast<int>(i));
+      std::stable_sort(m.begin(), m.end(), [&](int a, int b) { return lines[a].y0 < lines[b].y0; });
+      return m;
+    };
+    std::vector<float> hs;
+    for (const L &r : lay)
+      if (r.b.role == Role::kText)
+        for (int i : members(r.b)) hs.push_back(lines[static_cast<size_t>(i)].y1 - lines[static_cast<size_t>(i)].y0);
+    float body = 0;
+    if (hs.size() >= 8) {
+      std::nth_element(hs.begin(), hs.begin() + static_cast<long>(hs.size() / 2), hs.end());
+      body = hs[hs.size() / 2];
+    }
+    std::vector<size_t> by_key(lay.size());
+    std::iota(by_key.begin(), by_key.end(), size_t{0});
+    std::stable_sort(by_key.begin(), by_key.end(), [&](size_t a, size_t b) { return lay[a].key < lay[b].key; });
+    const int title_cls = pp_class_id("paragraph_title");
+    for (size_t q = 0; q < by_key.size(); ++q) {
+      L &r = lay[by_key[q]];
+      if (r.b.role != Role::kText || label_of(r.b) != "text") continue;  // not vertical / aside text, not a TOC
+      const std::vector<int> m = members(r.b);
+      if (m.empty() || m.size() > 2) continue;
+      std::string text;
+      for (int i : m) text += lines[static_cast<size_t>(i)].text + " ";
+      std::string_view t(text);
+      while (!t.empty() && t.back() == ' ') t.remove_suffix(1);
+      if (t.empty()) continue;
+      static const std::u32string kEnds = U".!?:;\u3002\uff01\uff1f\uff1a\uff1b\uff0e\"\u201d)]";
+      const std::u32string last32 = tn::utf32(std::string(t));
+      if (!last32.empty() && kEnds.find(last32.back()) != std::u32string::npos) continue;
+      int words = 0, letters = 0, upper = 0, lower = 0;
+      bool in_word = false;
+      for (const char ch : t) {
+        const bool sp = ch == ' ';
+        if (!sp && !in_word) ++words;
+        in_word = !sp;
+        letters += (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || static_cast<unsigned char>(ch) >= 0x80;
+        upper += ch >= 'A' && ch <= 'Z', lower += ch >= 'a' && ch <= 'z';
+      }
+      if (words > 12 || letters < 3 || t.front() == '-' || t.front() == '*' || t.front() == '|') continue;
+      if (q + 1 < by_key.size()) {  // not a paragraph's first line: the next region starts in lower case
+        const std::vector<int> nm = members(lay[by_key[q + 1]].b);
+        if (!nm.empty()) {
+          const std::string &nx = lines[static_cast<size_t>(nm.front())].text;
+          const size_t f = nx.find_first_not_of(' ');
+          if (f != std::string::npos && nx[f] >= 'a' && nx[f] <= 'z') continue;
+        }
+      }
+      {
+        std::string last(t.substr(t.find_last_of(' ') == std::string_view::npos ? 0 : t.find_last_of(' ') + 1));
+        for (char &ch : last) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        static constexpr std::string_view kJoin[] = {"a", "an", "the", "and", "or", "of", "in", "on", "to", "for",
+                                                     "with", "by", "at", "from", "as", "is", "are", "was", "that"};
+        if (std::ranges::find(kJoin, std::string_view(last)) != std::end(kJoin)) continue;
+      }
+      bool bold = true, tall = body > 0;
+      for (int i : m) {
+        const PageLine &l = lines[static_cast<size_t>(i)];
+        std::string s = styled_markdown(l);
+        std::string_view v(s);
+        while (!v.empty() && v.front() == ' ') v.remove_prefix(1);
+        while (!v.empty() && v.back() == ' ') v.remove_suffix(1);
+        bold &= v.size() > 4 && v.substr(0, 2) == "**" && v.substr(v.size() - 2) == "**" &&
+                v.find("**", 2) == v.size() - 2 - (v.substr(v.size() - 3) == "***" ? 1 : 0);
+        tall &= l.y1 - l.y0 >= 1.35f * body;
+      }
+      const bool caps = upper >= 4 && lower == 0 && m.size() == 1;
+      if (bold || tall || caps) r.cls = title_cls;
+    }
   }
 
   // Smallest region first: a line's layout_id is the FIRST region containing its centre.
@@ -342,9 +530,47 @@ AssembledPage assemble_page(int page_index, int w, int h, const std::vector<Layo
       return page;
     }
   }
-  hp::core::pipeline::maybe_assign_reading_order(true, res.results, res.layout, res.reading_order);
-  // Image regions: a link to the extracted file, or nothing (no file was written).
   hp::core::markdown::MarkdownOptions mo;
+  if (v4) {
+    // V4's reading order: regions by their key (its order heads; a stray line group after its nearest region), each
+    // region's lines top to bottom (rows of half a median line height), then left to right.
+    hp::core::assign_layout_ids(res.results, res.layout, /*synthesise_when_empty=*/true);
+    std::vector<double> key(res.layout.size(), 1e9);
+    for (size_t i = 0; i < lay.size() && i < key.size(); ++i) key[i] = lay[i].key;
+    std::vector<float> hs;
+    for (const auto &ln : lines) hs.push_back(ln.y1 - ln.y0);
+    float band = 1.f;
+    if (!hs.empty()) {
+      std::nth_element(hs.begin(), hs.begin() + static_cast<long>(hs.size() / 2), hs.end());
+      band = std::max(1.f, 0.5f * hs[hs.size() / 2]);
+    }
+    std::vector<int> ord(res.results.size());
+    std::iota(ord.begin(), ord.end(), 0);
+    auto rk = [&](int ri) {
+      const int li = res.results[static_cast<size_t>(ri)].layout_id;
+      return li >= 0 && static_cast<size_t>(li) < key.size() ? key[static_cast<size_t>(li)] : 1e9;
+    };
+    std::stable_sort(ord.begin(), ord.end(), [&](int a, int b) {
+      const double ka = rk(a), kb = rk(b);
+      if (ka != kb) return ka < kb;
+      const PageLine &la = lines[static_cast<size_t>(a)], &lb = lines[static_cast<size_t>(b)];
+      const int ra = static_cast<int>(0.5f * (la.y0 + la.y1) / band), rb = static_cast<int>(0.5f * (lb.y0 + lb.y1) / band);
+      return ra != rb ? ra < rb : la.x0 < lb.x0;
+    });
+    res.reading_order = std::move(ord);
+    mo.region_key = std::move(key);
+    mo.caption_as_heading = false;
+    mo.inject_labels = false;
+    mo.image_text_when_unlinked = true;
+    mo.display_math_one_line = true;
+    mo.safe_formula_fallback = false;
+    mo.bullet_lists = true;
+    mo.dehyphenate = true;
+    page.ordered_by_model = true;
+  } else {
+    hp::core::pipeline::maybe_assign_reading_order(true, res.results, res.layout, res.reading_order);
+  }
+  // Image regions: a link to the extracted file, or nothing (no file was written).
   for (const ImageLink &l : images)
     if (l.kind == "stamp") mo.ignore_labels.erase("seal");  // a seal is furniture unless extracted
   page.markdown = hp::core::markdown::render_markdown(res, mo, nullptr, [&](const hp::core::markdown::MarkdownAsset &a) {

@@ -87,6 +87,9 @@ AssembledPage assemble_page(int page_index, int w, int h, const std::vector<Layo
                             const std::vector<PageFormula> &formulas,
                             const std::vector<ModelTable> &model_tables = {},
                             on::OrderNet *ordernet = nullptr, void *stream = nullptr,
-                            const std::vector<ImageLink> &images = {});
+                            const std::vector<ImageLink> &images = {}, bool v4 = false);
+// v4 (the V4 pipeline, --layout-model v4): PP-DocLayoutV4's regions in its own reading order, rendered by the core
+// region renderer (no OrderNet): lines in no region form small text regions placed after their nearest region; a
+// short bold / tall / all-caps text region is a heading; inline formulas' LaTeX replaces the words they cover.
 
 }  // namespace hp

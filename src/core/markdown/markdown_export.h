@@ -81,6 +81,25 @@ struct MarkdownOptions {
   // reading_order sequence untouched. Markdown-VIEW-only — the JSON envelope's
   // reading_order is never modified.
   bool column_aware_order = true;
+
+  // ── The V4 pipeline (hp: --layout-model v4); every option off keeps the renderer as it was ──
+  // Region order given by the caller (one key per layout cell, ascending; PP-DocLayoutV4's reading order): regions
+  // are emitted by it alone (no header/body/footer buckets, no column re-ordering).
+  std::vector<double> region_key;
+  // figure_title as a "### " heading (off: a plain paragraph, the caption as printed).
+  bool caption_as_heading = true;
+  // Text the page does not print: "**Abstract** " before an abstract, a "### References" heading and "- " items
+  // for references (off: abstract and reference entries as paragraphs, a reference heading as "## ").
+  bool inject_labels = true;
+  // An image region with no link (not extracted): its text as a paragraph instead of nothing.
+  bool image_text_when_unlinked = false;
+  // Display math as "$$latex$$" on one line (OrderNet's form) instead of "$$\nlatex\n$$"; no safe-fallback /
+  // collapse substitutions (the formula as recognized).
+  bool display_math_one_line = false;
+  // Lines starting with a bullet ("•", "▪", "-", ...) or an item number ("1.", "a)") start list items.
+  bool bullet_lists = false;
+  // Lines joined across a line-end hyphen ("exam-" + "ple" -> "example") when the next line starts in lower case.
+  bool dehyphenate = false;
 };
 
 // Resolve the Markdown `src` for an image asset (a path or a `data:` URI).

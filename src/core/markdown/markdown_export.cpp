@@ -6,6 +6,7 @@
 #include <cctype>
 #include <climits>
 #include <cstdlib>
+#include <cstring>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -253,6 +254,14 @@ std::string render_markdown(const pipeline::OcrPipelineResult &res,
   for (size_t i = 0; i < nL; ++i) order[i] = static_cast<int>(i);
   std::vector<double> key(nL);
   for (size_t i = 0; i < nL; ++i) key[i] = center_rank(i);
+  const bool keyed = opts.region_key.size() == nL;
+  if (keyed)
+    std::sort(order.begin(), order.end(), [&](int a, int b) {
+      if (opts.region_key[a] != opts.region_key[b]) return opts.region_key[a] < opts.region_key[b];
+      if (lr[a][1] != lr[b][1]) return lr[a][1] < lr[b][1];
+      return lr[a][0] < lr[b][0];
+    });
+  else
   std::sort(order.begin(), order.end(), [&](int a, int b) {
     const int ba = layout::reading_priority_bucket(layout[a].class_id);
     const int bb = layout::reading_priority_bucket(layout[b].class_id);
@@ -267,7 +276,7 @@ std::string render_markdown(const pipeline::OcrPipelineResult &res,
   // body cells form one contiguous run we can reorder in place without
   // disturbing header/footer placement. A clean multi-column page is emitted
   // column-major; anything ambiguous keeps the reading_order sequence.
-  if (opts.column_aware_order) {
+  if (opts.column_aware_order && !keyed) {
     size_t blo = 0;
     while (blo < order.size() &&
            layout::reading_priority_bucket(layout[order[blo]].class_id) != 1)
@@ -289,10 +298,91 @@ std::string render_markdown(const pipeline::OcrPipelineResult &res,
     }
   }
 
+  // Lines joined with spaces; with opts.dehyphenate a line-end hyphen after a letter, before a lower-case start, joins
+  // the word ("exam-" + "ple"), keeping the hyphen when the page prints that word hyphenated inside a line
+  // ("length-diameter"), as OrderNet's page assembly does.
+  std::unordered_set<std::string> hyphenated;
+  if (opts.dehyphenate)
+    for (const auto &it : results) {
+      const std::string &s = it.text;
+      size_t i = 0;
+      while (i < s.size()) {
+        while (i < s.size() && s[i] == ' ') ++i;
+        size_t j = i;
+        while (j < s.size() && s[j] != ' ') ++j;
+        const std::string w = s.substr(i, j - i);
+        const size_t h = w.find('-');
+        if (h != std::string::npos && h > 0 && h + 1 < w.size()) hyphenated.insert(w);
+        i = j;
+      }
+    }
+  auto join = [&](const std::vector<std::string> &ls) {
+    if (!opts.dehyphenate) return join_lines(ls);
+    std::string out;
+    for (const auto &raw : ls) {
+      std::string t = trim(raw);
+      if (t.empty()) continue;
+      if (!out.empty()) {
+        const unsigned char nx = static_cast<unsigned char>(t[0]);
+        const bool hy = out.size() >= 2 && out.back() == '-' && std::isalpha(static_cast<unsigned char>(out[out.size() - 2]));
+        if (hy && std::islower(nx)) {
+          const size_t ws = out.find_last_of(' ');
+          const std::string head = out.substr(ws == std::string::npos ? 0 : ws + 1);  // "length-"
+          const std::string tail = t.substr(0, t.find(' '));                       // "diameter"
+          if (!hyphenated.count(head + tail)) out.pop_back();
+        } else {
+          out += ' ';
+        }
+      }
+      out += t;
+    }
+    return out;
+  };
   auto gather = [&](int li) -> std::string {
     std::vector<std::string> lines;
     for (int ri : members[li]) lines.push_back(results[ri].text);
-    return join_lines(lines);
+    return join(lines);
+  };
+  // With opts.bullet_lists: a region whose lines start list items ("•", "-", "1.", "a)") as one "- " / numbered item
+  // per item, each item's lines joined; "" when no line starts an item.
+  auto as_list = [&](int li) -> std::string {
+    if (!opts.bullet_lists) return {};
+    auto starts_item = [](const std::string &raw, std::string &rest, bool &numbered) {
+      const std::string t = trim(raw);
+      static const char *kBullets[] = {"\u2022", "\u25cf", "\u25aa", "\u25e6", "\u2023", "\u2219", "\u00b7",
+                                       "\u25cb", "\u25a0", "\u25a1", "\u27a2", "\u25ba", "\u2013", "-", "*"};
+      for (const char *b : kBullets) {
+        const size_t n = std::strlen(b);
+        if (t.size() > n + 1 && t.compare(0, n, b) == 0 && t[n] == ' ') { rest = trim(t.substr(n)); numbered = false; return true; }
+      }
+      size_t i = 0;
+      while (i < t.size() && i < 3 && std::isdigit(static_cast<unsigned char>(t[i]))) ++i;
+      if (i > 0 && i + 1 < t.size() && (t[i] == '.' || t[i] == ')') && t[i + 1] == ' ') { rest = t; numbered = true; return true; }
+      if (t.size() > 3 && std::islower(static_cast<unsigned char>(t[0])) && t[1] == ')' && t[2] == ' ') { rest = t; numbered = true; return true; }
+      return false;
+    };
+    std::vector<std::pair<bool, std::vector<std::string>>> items;  // (numbered, lines)
+    bool any = false;
+    for (int ri : members[li]) {
+      std::string rest;
+      bool numbered = false;
+      if (starts_item(results[ri].text, rest, numbered)) {
+        items.push_back({numbered, {rest}});
+        any = true;
+      } else if (!items.empty()) {
+        items.back().second.push_back(results[ri].text);
+      } else {
+        items.push_back({false, {results[ri].text}});  // text before the first item: a lead-in paragraph line
+        items.back().first = true;  // emitted as is
+      }
+    }
+    if (!any) return {};
+    std::string out;
+    for (const auto &[numbered, ls] : items) {
+      if (!out.empty()) out += "\n";
+      out += (numbered ? "" : "- ") + join(ls);
+    }
+    return out;
   };
 
   std::vector<std::string> parts;
@@ -338,13 +428,17 @@ std::string render_markdown(const pipeline::OcrPipelineResult &res,
         std::string latex = trim(f->second->latex);
         if (latex.empty()) latex = gather(li);  // recognizer ran but empty: keep old fallback
         if (latex.empty()) continue;
-        if (opts.drop_collapsed_formulas && latex_is_mode_collapsed(latex)) {
+        if (opts.drop_collapsed_formulas && !opts.display_math_one_line && latex_is_mode_collapsed(latex)) {
           if (!opts.collapsed_formula_note.empty())
             parts.push_back(opts.collapsed_formula_note);
           continue;
         }
         if (auto t = tag_of.find(li); t != tag_of.end())
           latex += " \\tag{" + t->second + "}";
+        if (opts.display_math_one_line) {
+          parts.push_back("$$" + latex + "$$");
+          continue;
+        }
         if (!opts.safe_formula_fallback || latex_is_render_safe(latex))
           parts.push_back("$$\n" + latex + "\n$$");
         else
@@ -395,7 +489,11 @@ std::string render_markdown(const pipeline::OcrPipelineResult &res,
                                             : opts.assets_dir + "/") +
                    "block" + std::to_string(bid) + ".png";
       const std::string src = resolver ? resolver(a) : a.rel_path;
-      if (src.empty()) continue;  // the caller has no image for it (hp: not extracted)
+      if (src.empty()) {  // the caller has no image for it (hp: not extracted)
+        if (opts.image_text_when_unlinked)
+          if (std::string txt = gather(li); !txt.empty()) parts.push_back(std::move(txt));
+        continue;
+      }
       const std::string caption = a.alt.empty() ? gather(li) : a.alt;
       parts.push_back("![" + escape_md_link_text(caption) + "](" + src + ")");
       if (assets_out) assets_out->push_back(std::move(a));
@@ -410,10 +508,12 @@ std::string render_markdown(const pipeline::OcrPipelineResult &res,
 
     if (label == "doc_title") {
       parts.push_back("# " + text);
-    } else if (label == "paragraph_title") {
+    } else if (label == "paragraph_title" || (!opts.inject_labels && label == "reference")) {
       parts.push_back("## " + text);
-    } else if (label == "figure_title") {
+    } else if (label == "figure_title" && opts.caption_as_heading) {
       parts.push_back("### " + text);
+    } else if (!opts.inject_labels && (label == "abstract" || label == "reference_content")) {
+      parts.push_back(text);
     } else if (label == "abstract") {
       parts.push_back("**Abstract** " + text);
     } else if (label == "algorithm") {
@@ -423,8 +523,9 @@ std::string render_markdown(const pipeline::OcrPipelineResult &res,
       parts.push_back("- " + text);
     } else {
       // text, vertical_text, content, aside_text, footnote, vision_footnote,
-      // SupplementaryRegion, and any unknown label → plain paragraph.
-      parts.push_back(text);
+      // SupplementaryRegion, and any unknown label → plain paragraph (or list items).
+      std::string list = as_list(li);
+      parts.push_back(list.empty() ? text : std::move(list));
     }
   }
 
