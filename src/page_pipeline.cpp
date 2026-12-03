@@ -24,6 +24,7 @@
 
 #include "assemble.h"
 #include "crops.h"
+#include "table_dump.h"
 #include "multi_resize.h"
 #include "ocr_stage.h"
 #include "orient.h"
@@ -80,6 +81,42 @@ bool has_table_region(const std::vector<LayoutBox> &layout) {
 // LayoutNet's input for one page, in points: the text layer's units, OCR lines as units, or both
 // (partial pages: native units outside the OCR'd parts). As the reference, a page whose text is
 // under 20 characters native, or 80%+ OCR, is an OCR page.
+// HP_TABLE_DUMP (table_dump.h): the page's Table regions as the table step saw them, written at its end.
+thread_local std::vector<nlohmann::json> t_dump_regions;
+
+// One region's crop, deskew, ruling count and (when the detector ran) its boxes and grid; the crop and the
+// binarized ink go to p<page>_r<index><tag>_crop.pgm / _ink.pgm.
+nlohmann::json dump_cell_region(int page, int idx, const std::array<float, 4> &region, const CellCrop &cc,
+                                const CellTable *ct, const CellOptions &co, const std::string &tag = "") {
+  const std::string base = "p" + std::to_string(page + 1) + "_r" + std::to_string(idx) + tag;
+  nlohmann::json j = {{"index", idx}, {"region", region}};
+  j["crop"] = {{"ox", cc.ox}, {"oy", cc.oy}, {"w", cc.w}, {"h", cc.h}, {"pad", co.pad}, {"skew_deg", cc.skew_deg},
+               {"m", cc.m}, {"v_rules", cc.v_rules}, {"h_rules", cc.h_rules}, {"rule_x", cc.rule_x},
+               {"rule_y", cc.rule_y}, {"file", base + "_crop.pgm"}, {"ink_file", base + "_ink.pgm"},
+               {"ink_w", cc.ink_w}, {"ink_h", cc.ink_h}};
+  tdump::write_pgm(base + "_crop.pgm", cc.px.data(), cc.w, cc.h);
+  if (!cc.ink.empty()) {
+    std::vector<uint8_t> ink(cc.ink.size());
+    for (size_t i = 0; i < ink.size(); ++i) ink[i] = cc.ink[i] ? 0 : 255;
+    tdump::write_pgm(base + "_ink.pgm", ink.data(), cc.ink_w, cc.ink_h);
+  }
+  if (ct) {
+    auto boxes = [](const std::vector<CellBox> &v) {
+      nlohmann::json a = nlohmann::json::array();
+      for (const CellBox &b : v) a.push_back({b.x0, b.y0, b.x1, b.y1, b.score});
+      return a;
+    };
+    nlohmann::json cells = nlohmann::json::array();
+    for (const tn::GridCell &c : ct->grid.cells)
+      cells.push_back({{"r0", c.r0}, {"c0", c.c0}, {"r1", c.r1}, {"c1", c.c1}, {"text", c.text}, {"bx", c.bx}});
+    j["cells"] = {{"candidates", boxes(ct->cand)}, {"kept", boxes(ct->kept)}, {"lx", ct->geom.lx}, {"ly", ct->geom.ly},
+                  {"n_rows", ct->grid.n_rows}, {"n_cols", ct->grid.n_cols}, {"grid", cells}, {"filler", ct->filler},
+                  {"leftover", ct->leftover}, {"ok", ct->ok}, {"score_min", co.score}, {"nms", co.nms},
+                  {"max_filler", co.fallback_filler}, {"max_leftover", co.fallback_leftover}};
+  }
+  return j;
+}
+
 // A table grid with text in at least one cell (a grid of empty cells, from a region whose text the
 // models did not get, would print as an empty table).
 bool has_text(const tn::Grid &g) {
@@ -1048,6 +1085,7 @@ class PagePipeline::Impl {
         const auto tt = Clock::now();
         const float k = r.dpi / 72.f;
         const tn::PageInput in = table_input(w);
+        tdump::set_page(r.page);
         // Cell detector per Table region (table_cells.h); LayoutNet for the regions it leaves (no
         // interior vertical rules, grid mostly filler, text outside its cells) or for every region
         // when it is not loaded / not chosen.
@@ -1081,6 +1119,21 @@ class PagePipeline::Impl {
             CellTable ct;
             const bool gated = cc.v_rules >= co.min_v_rules;
             if (gated) ct = cell_table(m_.cells(), cc, texts, k, co, m_.table_stream());
+            if (tdump::enabled()) {
+              const bool accept = gated && ct.ok && has_text(ct.grid) && ct.filler <= co.fallback_filler &&
+                                  ct.leftover <= co.fallback_leftover;
+              const char *why = !gated ? "no interior vertical rule: LayoutNet"
+                                : !ct.ok ? "detector found no grid: LayoutNet"
+                                : !has_text(ct.grid) ? "no text in its cells: LayoutNet"
+                                : ct.filler > co.fallback_filler ? "grid mostly filler: LayoutNet"
+                                : ct.leftover > co.fallback_leftover ? "text outside its cells: LayoutNet"
+                                : "cell detector's table taken";
+              t_dump_regions.push_back(dump_cell_region(r.page, static_cast<int>(t_dump_regions.size()),
+                                                        {b.x0, b.y0, b.x1, b.y1}, cc, gated ? &ct : nullptr, co));
+              t_dump_regions.back()["gate"] = {{"v_rules", cc.v_rules}, {"min_v_rules", co.min_v_rules}, {"passed", gated}};
+              t_dump_regions.back()["decision"] = why;
+              t_dump_regions.back()["cells_accepted"] = accept;
+            }
             if (std::getenv("HP_CELLS_DEBUG"))
               std::fprintf(stderr, "table_cells: page %d region %.0f,%.0f,%.0f,%.0f rules v%d h%d cells %d filler %.2f leftover %.2f\n",
                            r.page + 1, b.x0, b.y0, b.x1, b.y1, cc.v_rules, cc.h_rules, ct.detected, ct.filler, ct.leftover);
@@ -1117,9 +1170,28 @@ class PagePipeline::Impl {
           }
         // A region LayoutNet returned no table for gets the cell table (better than the span-geometry
         // grid), built now if the ruling gate skipped the detector.
+        if (tdump::enabled())  // which LayoutNet regions got a LayoutNet table
+          for (auto &jr : t_dump_regions)
+            if (!jr["cells_accepted"].get<bool>())
+              for (size_t g = 0; g < ln_regions.size(); ++g)
+                if (jr["region"] == nlohmann::json(ln_regions[g])) jr["layoutnet_table"] = static_cast<bool>(ln_hit[g]);
         for (size_t g = 0; g < ln_regions.size(); ++g) {
           if (ln_hit[g]) continue;
-          if (!ln_spare[g].ok && !ln_crop[g].px.empty()) ln_spare[g] = cell_table(m_.cells(), ln_crop[g], texts, k, co, m_.table_stream());
+          if (!ln_spare[g].ok && !ln_crop[g].px.empty()) {
+            const CellCrop crop_copy = tdump::enabled() ? ln_crop[g] : CellCrop{};
+            ln_spare[g] = cell_table(m_.cells(), ln_crop[g], texts, k, co, m_.table_stream());
+            if (tdump::enabled())
+              for (auto &jr : t_dump_regions)
+                if (jr["region"] == nlohmann::json(ln_regions[g])) {
+                  nlohmann::json sp = dump_cell_region(r.page, jr["index"].get<int>(), ln_regions[g], crop_copy, &ln_spare[g], co, "spare");
+                  jr["spare_cells"] = sp["cells"];
+                }
+          }
+          if (tdump::enabled())
+            for (auto &jr : t_dump_regions)
+              if (jr["region"] == nlohmann::json(ln_regions[g]))
+                jr["fallback"] = ln_spare[g].ok && has_text(ln_spare[g].grid) ? "LayoutNet gave none: cell detector's table"
+                                                                               : "LayoutNet gave none, no cell table: text-geometry grid";
           if (ln_spare[g].ok && has_text(ln_spare[g].grid)) {
             CellTable &ct = ln_spare[g];
             model_tables.push_back({ct.box[0], ct.box[1], ct.box[2], ct.box[3], std::move(ct.grid), k});
@@ -1129,6 +1201,12 @@ class PagePipeline::Impl {
         st.table_ms += ms_since(tt);
         ++st.table_pages;
         st.model_tables += static_cast<int>(model_tables.size());
+        if (tdump::enabled() && !t_dump_regions.empty()) {
+          nlohmann::json j = {{"page", r.page + 1}, {"dpi", r.dpi}, {"w", r.width}, {"h", r.height}, {"route", r.route},
+                              {"regions", t_dump_regions}};
+          tdump::write_json("p" + std::to_string(r.page + 1) + "_tables.json", j);
+        }
+        t_dump_regions.clear();
       }
       // Extracted regions: PNG per crop, named p<page>-<kind>-<n>.png; the image classes become
       // Markdown links where they stand.

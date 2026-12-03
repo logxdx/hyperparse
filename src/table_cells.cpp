@@ -13,6 +13,7 @@
 
 #include "core/common/cuda/cuda_check.h"
 #include "table_cells_gpu.h"
+#include "table_dump.h"
 
 namespace hp {
 namespace {
@@ -234,9 +235,9 @@ float skew_from(const Bin &b, float max_deg) {
 // height is part of a vertical rule. A rule is a thin group of such columns (a column of dense text
 // is wide); only interior rules count: a frame's outer edges (within 5% of the sides) say nothing
 // about how the inside is divided.
-void rules_from(const Bin &b, int &nv, int &nh) {
+void rules_from(const Bin &b, int &nv, int &nh, std::vector<float> *vx = nullptr, std::vector<float> *hy = nullptr) {
   const int dw = b.w, dh = b.h;
-  auto longest = [&](int n, int len, auto at) {
+  auto longest = [&](int n, int len, auto at, std::vector<float> *pos) {
     std::vector<char> rule(static_cast<size_t>(n), 0);
     for (int i = 0; i < n; ++i) {
       int best = 0, run = 0, gap = 0;
@@ -257,13 +258,16 @@ void rules_from(const Bin &b, int &nv, int &nh) {
       int e = i;
       while (e < n && rule[static_cast<size_t>(e)]) ++e;
       const float mid = 0.5f * (i + e);
-      if (e - i <= max_w && mid > 0.05f * n && mid < 0.95f * n) ++count;
+      if (e - i <= max_w && mid > 0.05f * n && mid < 0.95f * n) {
+        ++count;
+        if (pos) pos->push_back(mid);
+      }
       i = e;
     }
     return count;
   };
-  nv = longest(dw, dh, [&](int x, int y) { return b.ink[static_cast<size_t>(y) * dw + x] != 0; });
-  nh = longest(dh, dw, [&](int y, int x) { return b.ink[static_cast<size_t>(y) * dw + x] != 0; });
+  nv = longest(dw, dh, [&](int x, int y) { return b.ink[static_cast<size_t>(y) * dw + x] != 0; }, vx);
+  nh = longest(dh, dw, [&](int y, int x) { return b.ink[static_cast<size_t>(y) * dw + x] != 0; }, hy);
 }
 
 }  // namespace
@@ -319,6 +323,7 @@ CellCrop prepare_crop(const uint8_t *grey, int w, int h, const std::array<float,
   const float a = skew_from(bin, opt.max_skew_deg);
   tk.lap(1);
   if (std::fabs(a) >= opt.min_skew_deg) {
+    c.skew_deg = a;
     m = rotation(cw / 2.f, ch / 2.f, a);
     const double det = static_cast<double>(m[0]) * m[4] - static_cast<double>(m[1]) * m[3];  // inverse map dst -> src
     const double i00 = m[4] / det, i01 = -m[1] / det, i10 = -m[3] / det, i11 = m[0] / det;
@@ -337,12 +342,20 @@ CellCrop prepare_crop(const uint8_t *grey, int w, int h, const std::array<float,
     crop.swap(rot);
     bin = binarize(crop, cw, ch);  // rules are counted on the levelled crop
   }
-  rules_from(bin, c.v_rules, c.h_rules);
+  if (tdump::enabled()) {
+    rules_from(bin, c.v_rules, c.h_rules, &c.rule_x, &c.rule_y);
+    for (float &x : c.rule_x) x *= static_cast<float>(cw) / bin.w;  // binarized (<= 800 px) -> crop px
+    for (float &y : c.rule_y) y *= static_cast<float>(ch) / bin.h;
+    c.ink = bin.ink, c.ink_w = bin.w, c.ink_h = bin.h;
+  } else {
+    rules_from(bin, c.v_rules, c.h_rules);
+  }
   tk.lap(2);
   return c;
 }
 
-std::vector<CellBox> TableCells::detect(const CellCrop &c, const CellOptions &opt, cudaStream_t stream) {
+std::vector<CellBox> TableCells::detect(const CellCrop &c, const CellOptions &opt, cudaStream_t stream,
+                                        std::vector<CellBox> *cand_out) {
   if (c.px.empty()) return {};
   const int cw = c.w, ch = c.h;
   const std::vector<uint8_t> &crop = c.px;
@@ -387,6 +400,7 @@ std::vector<CellBox> TableCells::detect(const CellCrop &c, const CellOptions &op
   }
   lock.unlock();
   std::stable_sort(cand.begin(), cand.end(), [](const CellBox &a, const CellBox &b) { return a.score > b.score; });
+  if (cand_out) *cand_out = cand;
   std::vector<CellBox> keep;
   std::vector<char> dead(cand.size(), 0);
   for (size_t i = 0; i < cand.size(); ++i) {
@@ -497,9 +511,10 @@ CellTable cell_table(TableCells &net, const CellCrop &crop, const std::vector<Ce
   CellTable t;
   const float ox = crop.ox, oy = crop.oy;
   const std::array<float, 6> &m = crop.m;
-  const std::vector<CellBox> boxes = net.detect(crop, opt, stream);
+  const std::vector<CellBox> boxes = net.detect(crop, opt, stream, tdump::enabled() ? &t.cand : nullptr);
+  if (tdump::enabled()) t.kept = boxes;
   t.v_rules = crop.v_rules, t.h_rules = crop.h_rules;
-  GridGeom geo;
+  GridGeom &geo = t.geom;
   const std::vector<int> src = build_grid(boxes, t.grid, t.filler, &geo);
   t.detected = static_cast<int>(t.grid.cells.size());
   if (t.grid.cells.empty()) return t;

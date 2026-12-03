@@ -1,9 +1,11 @@
 #include "tablenet/page.h"
 
 #include <chrono>
+#include <cmath>
 #include <limits>
 #include <optional>
 
+#include "table_dump.h"
 #include "tablenet/text.h"
 
 namespace hp::tn {
@@ -89,13 +91,46 @@ std::vector<Table> run_framed(TableNet &net, const std::vector<Unit> &units, dou
   du.reserve(n);
   for (const Unit &u : units) du.push_back({u.bx, u.text, u.h});
   std::vector<Table> out;
+  nlohmann::json dump;  // HP_TABLE_DUMP: units, their probabilities and links, decoded tables
+  const bool dumping = tdump::enabled();
+  auto sig = [](float x) { return 1.f / (1.f + std::exp(-x)); };
+  if (dumping) {
+    dump["page_w"] = w, dump["page_h"] = h;
+    for (size_t i = 0; i < n; ++i)
+      dump["units"].push_back({{"pbox", units[i].pbox}, {"text", units[i].text}, {"minor", static_cast<bool>(minor[i])},
+                               {"in_table", sig(l.node_at(static_cast<int>(i), 0))},
+                               {"header", sig(l.node_at(static_cast<int>(i), 1))}});
+    // Links between likely table units (in_table >= 0.5): same table / row / column / cell over 0.5.
+    static constexpr const char *kHead[] = {"same_table", "same_row", "same_col", "same_cell"};
+    std::vector<int> tab;
+    for (size_t i = 0; i < n; ++i)
+      if (sig(l.node_at(static_cast<int>(i), 0)) >= 0.5f) tab.push_back(static_cast<int>(i));
+    for (int k = 0; k < std::min(l.n_pair, 4); ++k) {
+      nlohmann::json edges = nlohmann::json::array();
+      for (size_t a = 0; a < tab.size(); ++a)
+        for (size_t b = a + 1; b < tab.size(); ++b) {
+          const float p = sig(l.pair_at(k, tab[a], tab[b]));
+          if (p > 0.5f) edges.push_back({tab[a], tab[b], std::round(p * 1000.f) / 1000.f});
+        }
+      dump[kHead[k]] = std::move(edges);
+    }
+  }
   for (std::vector<int> g : decode_tables(du, l)) {
     std::erase_if(g, [&](int i) { return minor[i]; });
     if (g.size() < 2) continue;
     Grid grid = decode_grid(du, g, l);
     // one column is a list, not a table; tables of contents, charts and multi-column prose read
     // as grids are no tables either
-    if (grid.n_cols < 2 || grid.is_toc() || grid.is_chart() || grid.is_prose()) continue;
+    const char *drop = grid.n_cols < 2 ? "one column" : grid.is_toc() ? "table of contents" : grid.is_chart() ? "chart"
+                       : grid.is_prose() ? "prose" : nullptr;
+    if (dumping) {
+      nlohmann::json cells = nlohmann::json::array();
+      for (const GridCell &c : grid.cells)
+        cells.push_back({{"r0", c.r0}, {"c0", c.c0}, {"r1", c.r1}, {"c1", c.c1}, {"text", c.text}, {"bx", c.bx}});
+      dump["tables"].push_back({{"units", g}, {"n_rows", grid.n_rows}, {"n_cols", grid.n_cols},
+                                {"head_rows", grid.head_rows}, {"cells", cells}, {"dropped", drop ? drop : ""}});
+    }
+    if (drop) continue;
     constexpr double inf = std::numeric_limits<double>::infinity();
     std::array<double, 4> b{inf, inf, -inf, -inf};
     for (int i : g) {
@@ -104,6 +139,7 @@ std::vector<Table> run_framed(TableNet &net, const std::vector<Unit> &units, dou
     }
     out.push_back({b, std::move(g), std::move(grid)});
   }
+  if (dumping) tdump::write_json("p" + std::to_string(tdump::page() + 1) + "_layoutnet.json", dump);
   if (stats) stats->decode_ms += ms_since(t);
   return out;
 }

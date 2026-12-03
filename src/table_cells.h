@@ -59,7 +59,14 @@ struct CellText {
   std::string text;
 };
 
+// Row/column line positions of a built grid (crop frame): lx[c] .. lx[c+1] is column c.
+struct GridGeom {
+  std::vector<float> lx, ly;
+};
+
 struct CellTable {
+  GridGeom geom;             // row / column lines, deskewed crop frame
+  std::vector<CellBox> cand, kept;  // detections before / after NMS, crop frame (HP_TABLE_DUMP only)
   tn::Grid grid;             // cells' bx in page points
   std::array<float, 4> box;  // crop box, page pixels
   int detected = 0;          // cells placed from detections
@@ -77,6 +84,11 @@ struct CellCrop {
   float ox = 0, oy = 0;          // crop origin on the page (pixels)
   std::array<float, 6> m{};      // crop coordinates -> deskewed frame (2 x 3)
   int v_rules = 0, h_rules = 0;  // interior ruling lines (count_rules)
+  float skew_deg = 0;            // levelling rotation applied (0: none)
+  // HP_TABLE_DUMP only: the binarized crop the rules were counted on and the rules' centres (crop px)
+  std::vector<uint8_t> ink;
+  int ink_w = 0, ink_h = 0;
+  std::vector<float> rule_x, rule_y;
 };
 CellCrop prepare_crop(const uint8_t *grey, int w, int h, const std::array<float, 4> &region, const CellOptions &opt);
 
@@ -87,7 +99,9 @@ class TableCells {
   bool load(const std::string &plan_path, int slots = 3);
   // Detected cells of a prepared crop, in its deskewed frame. Thread-safe. `stream` is unused (each
   // slot has its own).
-  std::vector<CellBox> detect(const CellCrop &crop, const CellOptions &opt, cudaStream_t stream);
+  // `cand`: when set, the detections before NMS too.
+  std::vector<CellBox> detect(const CellCrop &crop, const CellOptions &opt, cudaStream_t stream,
+                              std::vector<CellBox> *cand = nullptr);
 
  private:
   struct Slot {
@@ -115,10 +129,6 @@ float skew_angle(const std::vector<uint8_t> &grey, int w, int h, float max_deg);
 // Interior vertical / horizontal ruling lines of a grey crop: thin ink runs covering >= 50% of its
 // height / width, away from its outer 5% (a frame does not divide the inside).
 void count_rules(const std::vector<uint8_t> &grey, int w, int h, int &nv, int &nh);
-// Row/column line positions of a built grid (crop frame): lx[c] .. lx[c+1] is column c.
-struct GridGeom {
-  std::vector<float> lx, ly;
-};
 // Row/column grid from cell boxes (edge clustering, then lines more boxes cross than end at are
 // dropped); fills grid cells' r0..r1 / c0..c1 (inclusive), returns the index of the box each grid
 // cell came from. A row holding one one-row cell only spans the table (section row).
