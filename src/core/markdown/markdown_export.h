@@ -100,6 +100,8 @@ struct MarkdownOptions {
   bool bullet_lists = false;
   // Lines joined across a line-end hyphen ("exam-" + "ple" -> "example") when the next line starts in lower case.
   bool dehyphenate = false;
+  // Headings without inline markup (bold, code, underline, sup / sub): the '#' marks them.
+  bool plain_headings = false;
 };
 
 // Resolve the Markdown `src` for an image asset (a path or a `data:` URI).

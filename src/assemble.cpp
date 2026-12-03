@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <numeric>
 #include <regex>
 
@@ -33,6 +34,36 @@ hp::core::Box quad(float x0, float y0, float x1, float y1) {
 
 bool center_in(const PageLine &l, const LayoutBox &b) { return b.contains(0.5f * (l.x0 + l.x1), 0.5f * (l.y0 + l.y1)); }
 
+// Lower-cased words (runs of ASCII alphanumerics and non-ASCII bytes); with html, text inside <...> is skipped. As
+// ordernet/page.cpp's words_of.
+std::vector<std::string> words_of(const std::string &s, bool html) {
+  std::vector<std::string> out;
+  std::string cur;
+  bool tag = false;
+  for (const char ch : s) {
+    const auto c = static_cast<unsigned char>(ch);
+    if (html && c == '<') tag = true;
+    if (!tag && (std::isalnum(c) || c >= 0x80)) {
+      cur += static_cast<char>(std::tolower(c));
+      continue;
+    }
+    if (html && c == '>') tag = false;
+    if (!cur.empty()) out.push_back(std::move(cur)), cur.clear();
+  }
+  if (!cur.empty()) out.push_back(std::move(cur));
+  return out;
+}
+
+// How many of `line`'s words `table` holds in the line's order (longest common subsequence; ordernet/page.cpp).
+size_t in_order_hits(const std::vector<std::string> &line, const std::vector<std::string> &table) {
+  std::vector<size_t> prev(line.size() + 1, 0), cur(line.size() + 1, 0);
+  for (const std::string &t : table) {
+    for (size_t j = 1; j <= line.size(); ++j) cur[j] = line[j - 1] == t ? prev[j - 1] + 1 : std::max(prev[j], cur[j - 1]);
+    std::swap(prev, cur);
+  }
+  return prev[line.size()];
+}
+
 // UTF-8 byte offset of every codepoint (and the end).
 std::vector<size_t> cp_offsets(const std::string &s) {
   std::vector<size_t> o;
@@ -50,6 +81,9 @@ void splice_inline_formulas(std::vector<PageLine> &lines, const std::vector<Layo
                             const std::vector<PageFormula> &formulas) {
   struct Cut { size_t a, b; std::string latex; };
   std::vector<std::vector<Cut>> cuts(lines.size());
+  // HP_V4_INLINE: ocr (default) only into OCR'd lines (a text layer already holds the math as text), all, 0 (off).
+  static const std::string mode = std::getenv("HP_V4_INLINE") ? std::getenv("HP_V4_INLINE") : "ocr";
+  if (mode == "0") return;
   for (const PageFormula &f : formulas) {
     if (f.layout_index < 0 || f.layout_index >= static_cast<int>(layout.size())) continue;
     const LayoutBox &fb = layout[static_cast<size_t>(f.layout_index)];
@@ -62,6 +96,7 @@ void splice_inline_formulas(std::vector<PageLine> &lines, const std::vector<Layo
     if (std::count(latex.begin(), latex.end(), '{') != std::count(latex.begin(), latex.end(), '}')) continue;
     for (size_t li = 0; li < lines.size(); ++li) {
       const PageLine &ln = lines[li];
+      if (mode == "ocr" && !ln.ocr) continue;
       const float lw = ln.x1 - ln.x0;
       if (lw <= 1.f) continue;
       const float ov = std::min(ln.y1, fb.y1) - std::max(ln.y0, fb.y0);
@@ -78,7 +113,17 @@ void splice_inline_formulas(std::vector<PageLine> &lines, const std::vector<Layo
       while (b < n && at(b) != ' ') ++b;
       while (b > a && (at(b - 1) == '.' || at(b - 1) == ',' || at(b - 1) == ';' || at(b - 1) == ':')) --b;
       while (a < b && at(a) == ' ') ++a;
-      if (b > a) cuts[li].push_back({off[a], off[b], latex});
+      // Only text that does not read as prose: no word of four or more letters ("x", "l/d = 1.15", "θmax" yes;
+      // "second of the" no). The formula model misreads small crops, and a wrong LaTeX string must never replace
+      // correct words.
+      bool prose = false;
+      int run = 0;
+      for (size_t k = a; k < b && !prose; ++k) {
+        const unsigned char c = static_cast<unsigned char>(at(k));
+        run = std::isalpha(c) ? run + 1 : 0;
+        prose = run >= 4;
+      }
+      if (b > a && !prose) cuts[li].push_back({off[a], off[b], latex});
       break;
     }
   }
@@ -537,6 +582,40 @@ AssembledPage assemble_page(int page_index, int w, int h, const std::vector<Layo
     hp::core::assign_layout_ids(res.results, res.layout, /*synthesise_when_empty=*/true);
     std::vector<double> key(res.layout.size(), 1e9);
     for (size_t i = 0; i < lay.size() && i < key.size(); ++i) key[i] = lay[i].key;
+    // A table region's lines its parsed table does not hold (under half of their words in the table, in the line's
+    // order: a plan sheet or form the layout called one big table) stay text, as OrderNet's page assembly keeps
+    // them: grouped into text regions right before the table (the region's upper half) or right after it.
+    for (const auto &t : res.tables) {
+      const int ti = t.layout_id;
+      if (ti < 0 || static_cast<size_t>(ti) >= lay.size()) continue;
+      const std::vector<std::string> in_table = words_of(t.html.empty() ? t.markdown : t.html, /*html=*/true);
+      const float mid = 0.5f * (lay[static_cast<size_t>(ti)].b.y0 + lay[static_cast<size_t>(ti)].b.y1);
+      std::vector<int> left;
+      for (size_t ri = 0; ri < res.results.size(); ++ri) {
+        if (res.results[ri].layout_id != ti) continue;
+        const std::vector<std::string> w = words_of(lines[ri].text, false);
+        if (!w.empty() && in_order_hits(w, in_table) * 2 < w.size()) left.push_back(static_cast<int>(ri));
+      }
+      std::stable_sort(left.begin(), left.end(), [&](int a, int b) { return lines[a].y0 < lines[b].y0; });
+      int cur = -1;
+      float cur_y1 = 0;
+      for (int ri : left) {
+        const PageLine &l = lines[static_cast<size_t>(ri)];
+        const bool above = 0.5f * (l.y0 + l.y1) < mid;
+        if (cur < 0 || l.y0 - cur_y1 > 0.8f * (l.y1 - l.y0) || (key[static_cast<size_t>(cur)] < key[static_cast<size_t>(ti)]) != above) {
+          hp::core::layout::LayoutBox nb;
+          nb.class_id = pp_class_id("text");
+          nb.score = 1.f;
+          nb.box = quad(l.x0, l.y0, l.x1, l.y1);
+          res.layout.push_back(nb);
+          new_to_src.push_back(-1);
+          key.push_back(key[static_cast<size_t>(ti)] + (above ? -0.25 : 0.25) + 1e-6 * l.y0);
+          cur = static_cast<int>(res.layout.size()) - 1;
+        }
+        res.results[static_cast<size_t>(ri)].layout_id = cur;
+        cur_y1 = l.y1;
+      }
+    }
     std::vector<float> hs;
     for (const auto &ln : lines) hs.push_back(ln.y1 - ln.y0);
     float band = 1.f;
@@ -566,6 +645,9 @@ AssembledPage assemble_page(int page_index, int w, int h, const std::vector<Layo
     mo.safe_formula_fallback = false;
     mo.bullet_lists = true;
     mo.dehyphenate = true;
+    mo.plain_headings = true;
+    mo.ignore_labels.erase("seal");  // a seal is an image: linked when extracted, else its text stays (image_text_when_unlinked)
+    mo.min_text_codepoints = 1;      // a one-character region (a label, a digit) is text too, as on the D-FINE path
     page.ordered_by_model = true;
   } else {
     hp::core::pipeline::maybe_assign_reading_order(true, res.results, res.layout, res.reading_order);

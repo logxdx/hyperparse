@@ -506,10 +506,18 @@ std::string render_markdown(const pipeline::OcrPipelineResult &res,
     if (length_gated(label) && codepoint_count(text) < opts.min_text_codepoints)
       continue;
 
+    // A heading is plain text when opts.plain_headings: the '#' marks it; inline emphasis / code / underline
+    // markup from the line styles would only clutter it.
+    auto plain = [&](std::string t) {
+      if (!opts.plain_headings) return t;
+      for (const char *m : {"<u>", "</u>", "<sup>", "</sup>", "<sub>", "</sub>", "**", "`", "~~"})
+        for (size_t p = t.find(m); p != std::string::npos; p = t.find(m)) t.erase(p, std::strlen(m));
+      return trim(t);
+    };
     if (label == "doc_title") {
-      parts.push_back("# " + text);
+      parts.push_back("# " + plain(text));
     } else if (label == "paragraph_title" || (!opts.inject_labels && label == "reference")) {
-      parts.push_back("## " + text);
+      parts.push_back("## " + plain(text));
     } else if (label == "figure_title" && opts.caption_as_heading) {
       parts.push_back("### " + text);
     } else if (!opts.inject_labels && (label == "abstract" || label == "reference_content")) {

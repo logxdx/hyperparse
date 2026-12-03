@@ -169,7 +169,8 @@ tn::PageInput table_input(PageWork &w) {
   return in;
 }
 
-// Regions the formula model reads: display formulas, and (V4, HP_V4_INLINE != 0) inline formulas.
+// Regions the formula model reads: display formulas, and (V4, HP_V4_INLINE != 0) inline formulas (assemble.cpp
+// splices them into OCR'd lines, or into every line with HP_V4_INLINE=all).
 bool is_formula_crop(const LayoutBox &b) {
   static const bool inline_on = !std::getenv("HP_V4_INLINE") || std::string(std::getenv("HP_V4_INLINE")) != "0";
   return b.role == Role::kFormula || (inline_on && b.role == Role::kInlineFormula);
