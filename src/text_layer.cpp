@@ -268,22 +268,34 @@ void collect_paths(FPDF_PAGEOBJECT obj, const Mat &m, int depth, const Viewport 
   out.push_back(v);
 }
 
-// Merge rects that touch or lie within `gap` pt of each other.
+// Merge rects that touch or lie within `gap` pt of each other, until no two do.
+// The result does not depend on the order of the merges (a merged rect only grows, so two rects merged in one
+// order also end up together in any other), and each merged rect stands at the place of its first member.
+// So the rects are merged in passes, each later rect into the earliest one it touches, until a pass merges
+// none: the same rects in the same order as merging the first touching pair and rescanning after each merge,
+// which took O(merges x n^2) - seconds on a CAD sheet with thousands of OCR regions.
 std::vector<RectF> merge_rects(std::vector<RectF> rs, float gap) {
+  std::vector<char> alive(rs.size(), 1);
   bool changed = true;
   while (changed) {
     changed = false;
-    for (size_t i = 0; i < rs.size() && !changed; ++i)
+    for (size_t i = 0; i < rs.size(); ++i) {
+      if (!alive[i]) continue;
       for (size_t j = i + 1; j < rs.size(); ++j) {
+        if (!alive[j]) continue;
         const RectF &p = rs[i], &q = rs[j];
         if (p.x0 - gap <= q.x1 && q.x0 - gap <= p.x1 && p.y0 - gap <= q.y1 && q.y0 - gap <= p.y1) {
           rs[i] = {std::min(p.x0, q.x0), std::min(p.y0, q.y0), std::max(p.x1, q.x1), std::max(p.y1, q.y1)};
-          rs.erase(rs.begin() + (long)j);
+          alive[j] = 0;
           changed = true;
-          break;
         }
       }
+    }
   }
+  size_t k = 0;
+  for (size_t i = 0; i < rs.size(); ++i)
+    if (alive[i]) rs[k++] = rs[i];
+  rs.resize(k);
   return rs;
 }
 

@@ -206,6 +206,9 @@ add_executable(pdf_chars tests/pdf_chars.cpp)
 target_link_libraries(pdf_chars PRIVATE hp_core)
 set_target_properties(pdf_chars PROPERTIES BUILD_RPATH "${PDFIUM_DIR}/lib")
 
+add_executable(merge_rects_test tests/merge_rects_test.cpp)
+target_compile_options(merge_rects_test PRIVATE -O2 -Wall -Wextra)
+
 add_executable(formula_golden_test tests/formula_golden_test.cpp)
 target_link_libraries(formula_golden_test PRIVATE hp_core)
 set_target_properties(formula_golden_test PROPERTIES BUILD_RPATH "${TRT_LIB_DIR};${PDFIUM_DIR}/lib")
