@@ -18,6 +18,12 @@
 //   - EOS is seen kEosLag steps late without stalling the GPU (the flags go to pinned memory);
 //   - the next cohort's crops are preprocessed, encoded (one crop at a time: a batched conv
 //     drifts near-tie tokens) and prepped on a second stream during this cohort's decode.
+//
+// Step graphs. step_kvc_fp16.plan (when the models dir has it; HP_FORMULA_KVC=0 keeps the other) takes the
+// self-attention cache read-only at its current length and outputs only the 3 new tokens' K/V, which the decode
+// writes into the cache at pos (one 2D copy per K and V per step batch). step_fp16.plan scatters them inside the
+// graph and outputs the whole cache, padded to 1056 slots: a full copy and transpose of the cache every step,
+// ~46% of its GPU time (perf-audit/FORMULA.md).
 
 #include <memory>
 #include <optional>
@@ -88,6 +94,8 @@ class FormulaRecognizer {
   hp::core::CudaPtr<float> d_x_, d_mem_;
   hp::core::CudaPtr<__half> d_ckv_, d_kv_, d_logits_;  // FP16 at the graph boundaries (engine_build half_io)
   hp::core::CudaPtr<int64_t> d_tok_, d_pos_, d_hist_;
+  bool kvc_ = false;                   // step_kvc_fp16.plan: the cache is read-only, the step outputs new rows
+  hp::core::CudaPtr<__half> d_kvn_;    // its outputs: [k, v][2, kBatch, H, 3, Dh]
 };
 
 }  // namespace hp

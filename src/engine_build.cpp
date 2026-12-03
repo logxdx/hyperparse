@@ -465,6 +465,20 @@ std::vector<PlanSpec> make_specs() {
   step.len_axis = 3;
   step.half_io = {"kb", "vb", "ck", "cv", "kb_out", "vb_out", "logits"};
   s.push_back(std::move(step));
+  // The same step with a read-only self-attention cache (formula.h): kb / vb at their current length L (64..1056),
+  // outputs logits and the new rows kn / vn [2, B, 16, 3, 24]. Its ONNX is derived from step_batched_fp16.onnx by
+  // tools/formula/step_kvc.py. Optional: built when the models dir has it, used by FormulaRecognizer when built.
+  PlanSpec kvc{"formula/step_kvc_fp16.onnx", "formula/step_kvc_fp16.plan", ModelGroup::kFormula,
+               {{{"tokens", {1, 3}, {B, 3}, {B, 3}},
+                 fixed("pos", {1}),
+                 {"kb", kv(1, 64), kv(B, 256), kv(B)},
+                 {"vb", kv(1, 64), kv(B, 256), kv(B)},
+                 {"ck", ckv(1), ckv(B), ckv(B)},
+                 {"cv", ckv(1), ckv(B), ckv(B)}}},
+               3.0};
+  kvc.half_io = {"kb", "vb", "ck", "cv", "kn", "vn", "logits"};
+  kvc.optional = true;
+  s.push_back(std::move(kvc));
   // LayoutNet, FP16 (autocast; attention masks -3e4 instead of -1e9 so they fit) or INT8 (Q/DQ,
   // rest FP16). Units 2..1500 (pages with more skip the model, as the reference does).
   // OmniDocBench table pages, CPU reference: TEDS FP32 0.511, FP16 0.511, INT8 0.498.

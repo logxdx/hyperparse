@@ -4,7 +4,9 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <string>
 #include <stdexcept>
 #include <vector>
@@ -230,14 +232,21 @@ bool FormulaRecognizer::load(const std::string &dir) {
   // is token-identical to ONNX Runtime on 20/20 formulas; not shipped).
   enc_ = std::make_unique<hp::core::engine::TrtEngine>(dir + "/encoder.plan");
   prep_ = std::make_unique<hp::core::engine::TrtEngine>(dir + "/prep.plan");
-  step_ = std::make_unique<hp::core::engine::TrtEngine>(dir + "/step_fp16.plan");
+  {
+    const char *e = std::getenv("HP_FORMULA_KVC");
+    kvc_ = !(e && e[0] == '0') && std::filesystem::exists(dir + "/step_kvc_fp16.plan");
+  }
+  step_ = std::make_unique<hp::core::engine::TrtEngine>(dir + (kvc_ ? "/step_kvc_fp16.plan" : "/step_fp16.plan"));
   if (!enc_->load() || !prep_->load() || !step_->load()) return false;
   tok_ = hp::core::formula::FormulaTokenizer::load(dir + "/tokenizer.json");
   if (!tok_) return false;
   enc_out_ = enc_->output_names().at(0);
   // A plan built before half_io takes FP32 here: rebuilt by its key, but never read as FP16.
-  for (const char *t : {"kb", "vb", "ck", "cv", "kb_out", "vb_out", "logits"})
+  for (const char *t : {"kb", "vb", "ck", "cv", "logits"})
     if (step_->tensor_type(t) != nvinfer1::DataType::kHALF) return false;
+  for (const char *t : kvc_ ? std::initializer_list<const char *>{"kn", "vn"} : std::initializer_list<const char *>{"kb_out", "vb_out"})
+    if (step_->tensor_type(t) != nvinfer1::DataType::kHALF) return false;
+  if (kvc_) d_kvn_ = hp::core::CudaPtr<__half>((size_t)2 * 2 * B * H * 3 * Dh);
   if (prep_->tensor_type("ck") != nvinfer1::DataType::kHALF || prep_->tensor_type("cv") != nvinfer1::DataType::kHALF)
     return false;
   h_x_ = hp::core::CudaHostPtr<float>(2 * B * kX);
@@ -422,21 +431,34 @@ void FormulaRecognizer::decode_cohort(int n, int set, std::vector<std::vector<in
       if (!set_step_batch(nb, len)) throw std::runtime_error("formula step shape");
     }
     for (Group &g : gs) {
-      const int out = spare.back();
-      spare.pop_back();
       step_->set_tensor_address("tokens", tok(g.slot));
       step_->set_tensor_address("pos", d_pos_.get() + it);
       step_->set_tensor_address("ck", ckv(g.slot));
       step_->set_tensor_address("cv", ckv(g.slot) + kCkv);
       step_->set_tensor_address("kb", kv(g.kv));
       step_->set_tensor_address("vb", kv(g.kv) + kKv);
-      step_->set_tensor_address("kb_out", kv(out));
-      step_->set_tensor_address("vb_out", kv(out) + kKv);
       step_->set_tensor_address("logits", d_logits_.get());
-      if (!step_->execute(s)) throw std::runtime_error("formula step failed");
+      if (kvc_) {
+        // The step reads the cache (rows < 3 * it) and outputs the 3 new rows of both layers, [2, nb, H, 3, Dh];
+        // they go into the cache at row 3 * it after the step, in stream order (the next step reads them).
+        const size_t kn = (size_t)2 * B * H * 3 * Dh;
+        step_->set_tensor_address("kn", d_kvn_.get());
+        step_->set_tensor_address("vn", d_kvn_.get() + kn);
+        if (!step_->execute(s)) throw std::runtime_error("formula step failed");
+        for (size_t off : {size_t{0}, kKv})
+          CUDA_CHECK(cudaMemcpy2DAsync(kv(g.kv) + off + (size_t)3 * it * Dh, (size_t)len * Dh * sizeof(__half),
+                                       d_kvn_.get() + (off ? kn : 0), (size_t)3 * Dh * sizeof(__half),
+                                       (size_t)3 * Dh * sizeof(__half), (size_t)2 * nb * H, cudaMemcpyDeviceToDevice, s));
+      } else {
+        const int out = spare.back();
+        spare.pop_back();
+        step_->set_tensor_address("kb_out", kv(out));
+        step_->set_tensor_address("vb_out", kv(out) + kKv);
+        if (!step_->execute(s)) throw std::runtime_error("formula step failed");
+        spare.push_back(g.kv);  // free once this step has read it (stream order)
+        g.kv = out;
+      }
       argmax_rows<<<nb * 3, 256, 0, s>>>(d_logits_.get(), tok(g.slot), d_hist_.get(), g.rows, it, eos, h_eos_.get(), VOCAB);
-      spare.push_back(g.kv);  // free once this step has read it (stream order)
-      g.kv = out;
       ++steps_run;
     }
     CUDA_CHECK(cudaEventRecord(step_done_[it % R], s));
