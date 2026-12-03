@@ -49,4 +49,9 @@ class LayoutV4 {
 // laid out by their mean relative-order vote. Returns each region's 0-based rank.
 std::vector<int> decode_order(const std::vector<float> &relative, const std::vector<float> &successor, int n);
 
+// V4 boxes pictures and charts piece by piece (an infographic's icons, a figure's panels): those lying together, with
+// the small labels around them, are added as one figure region (picture / chart) so that it is cropped whole; the
+// pieces inside it are panels (crops.h nested_image), not cropped or linked on their own.
+void group_figures(std::vector<LayoutBox> &boxes, float page_w, float page_h);
+
 }  // namespace hp

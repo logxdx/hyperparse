@@ -517,7 +517,51 @@ std::string render_markdown(const pipeline::OcrPipelineResult &res,
     if (label == "doc_title") {
       parts.push_back("# " + plain(text));
     } else if (label == "paragraph_title" || (!opts.inject_labels && label == "reference")) {
-      parts.push_back("## " + plain(text));
+      const int lv = li < static_cast<int>(opts.heading_level.size()) && opts.heading_level[li] >= 2
+                         ? std::min(opts.heading_level[li], 6) : 2;
+      parts.push_back(std::string(static_cast<size_t>(lv), '#') + " " + plain(text));
+    } else if (opts.class_forms && label == "aside_text") {
+      std::string q;
+      for (int ri : members[li]) {
+        const std::string t = trim(results[ri].text);
+        if (!t.empty()) q += (q.empty() ? "> " : "\n> ") + t;
+      }
+      parts.push_back(q.empty() ? "> " + text : q);
+    } else if (opts.class_forms && label == "content") {
+      // A table of contents: one item per row (an entry and its page number are often separate runs on one row),
+      // leader dots shortened to " … ".
+      std::vector<std::vector<int>> rows;
+      for (int ri : members[li]) {
+        const auto r = hp::core::aabb(results[ri].box);
+        if (!rows.empty()) {
+          const auto q = hp::core::aabb(results[rows.back().front()].box);
+          const int ov = std::min(r[3], q[3]) - std::max(r[1], q[1]);
+          if (ov >= 0.5 * std::min(r[3] - r[1], q[3] - q[1])) { rows.back().push_back(ri); continue; }
+        }
+        rows.push_back({ri});
+      }
+      std::string q;
+      for (auto &row : rows) {
+        std::sort(row.begin(), row.end(), [&](int a, int b) { return hp::core::aabb(results[a].box)[0] < hp::core::aabb(results[b].box)[0]; });
+        std::string item;
+        for (int ri : row) {
+          const std::string t = trim(results[ri].text);
+          if (!t.empty()) item += (item.empty() ? "" : " ") + t;
+        }
+        // leader dots: a run of 4+ dots (spaces between allowed) -> " … "
+        std::string o;
+        for (size_t i = 0; i < item.size();) {
+          size_t j = i, dots = 0;
+          while (j < item.size() && (item[j] == '.' || item[j] == ' ')) dots += item[j++] == '.';
+          if (dots >= 4) { while (!o.empty() && o.back() == ' ') o.pop_back(); o += " \u2026 "; i = j; }
+          else { o.append(item, i, std::max(j, i + 1) - i); i = std::max(j, i + 1); }
+        }
+        o = trim(o);
+        if (!o.empty()) q += (q.empty() ? "- " : "\n- ") + o;
+      }
+      parts.push_back(q.empty() ? text : q);
+    } else if (opts.class_forms && label == "reference_content") {
+      parts.push_back("- " + text);
     } else if (label == "figure_title" && opts.caption_as_heading) {
       parts.push_back("### " + text);
     } else if (!opts.inject_labels && (label == "abstract" || label == "reference_content")) {

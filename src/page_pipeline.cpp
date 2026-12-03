@@ -219,7 +219,9 @@ void copy_extract_crops(const uint8_t *page, bool dev, int w, int h, ExtractMask
   const auto &boxes = pw.result.layout;
   for (size_t i = 0; i < boxes.size(); ++i) {
     const auto &b = boxes[i];
-    if (!(mask & role_bit(b.role)) || nested_image(boxes, i)) continue;  // a panel: the whole figure is cropped
+    // A V4 header / footer image (a logo) is cropped with the images when asked for; it stays furniture in the text.
+    const bool logo = label_of(b) == "header_image" || label_of(b) == "footer_image";
+    if (!(mask & role_bit(logo ? Role::kPicture : b.role)) || nested_image(boxes, i)) continue;  // a panel: the whole figure is cropped
     // The area the crop may take once the text is known (crops.h): a table's / figure's with the boxes its
     // caption and notes may be in; trimmed after assembly. Other classes: the box with its margin.
     const bool captioned = is_image_class(b.role) || b.role == Role::kTable;
@@ -1230,9 +1232,10 @@ class PagePipeline::Impl {
         for (const size_t k : by_pos) {
           const int li = w.ext_meta[k][0];
           const LayoutBox &b = r.layout[li];
-          ExtractedImage im{li, b.role, 0, 0, 0, 0, 0, 0, {}, {}};
-          im.name = "p" + std::to_string(r.page + 1) + "-" + extract_kind(b.role) + "-" +
-                    std::to_string(++n_kind[static_cast<size_t>(b.role)]) + ".png";
+          const bool logo = label_of(b) == "header_image" || label_of(b) == "footer_image";
+          ExtractedImage im{li, logo ? Role::kPicture : b.role, 0, 0, 0, 0, 0, 0, {}, {}};
+          im.name = "p" + std::to_string(r.page + 1) + "-" + extract_kind(im.role) + "-" +
+                    std::to_string(++n_kind[static_cast<size_t>(im.role)]) + ".png";
           if (is_image_class(b.role) || b.role == Role::kTable)
             links.push_back({li, d.extract_prefix + im.name, extract_kind(b.role)});
           r.images.push_back(std::move(im));

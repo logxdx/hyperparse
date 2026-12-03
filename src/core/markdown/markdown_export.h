@@ -102,6 +102,11 @@ struct MarkdownOptions {
   bool dehyphenate = false;
   // Headings without inline markup (bold, code, underline, sup / sub): the '#' marks them.
   bool plain_headings = false;
+  // Section heading depth per layout cell (2..6 '#'; 0 = "## "), for paragraph_title / reference.
+  std::vector<int> heading_level;
+  // Light structure for the PP-DocLayout classes that are not headings: aside_text as a "> " blockquote, each
+  // reference_content entry and each table-of-contents line (content) as a "- " item.
+  bool class_forms = false;
 };
 
 // Resolve the Markdown `src` for an image asset (a path or a `data:` URI).

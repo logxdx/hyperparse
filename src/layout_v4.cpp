@@ -159,6 +159,89 @@ std::vector<int> decode_order(const std::vector<float> &relative, const std::vec
   return ranks;
 }
 
+void group_figures(std::vector<LayoutBox> &boxes, float W, float H) {
+  // Pictures and charts V4 boxed one by one (the icons of an infographic, the panels of a figure): those whose boxes,
+  // grown by 2% of the page, touch and whose areas are within 2.5x of each other form one figure, with the small text regions (labels, panel titles) lying around
+  // them, within half a member's height. The figure is added as a picture region of its own (its order the first
+  // member's); its members, inside it, are panels (crops.h nested_image): only the whole figure is cropped / linked.
+  std::vector<size_t> img;
+  for (size_t i = 0; i < boxes.size(); ++i)
+    if (boxes[i].role == Role::kPicture || boxes[i].role == Role::kChart) img.push_back(i);
+  if (img.size() < 2) return;
+  const float g = 0.02f * std::max(W, H);
+  std::vector<int> grp(img.size());
+  std::iota(grp.begin(), grp.end(), 0);
+  std::function<int(int)> find = [&](int v) { return grp[static_cast<size_t>(v)] == v ? v : grp[static_cast<size_t>(v)] = find(grp[static_cast<size_t>(v)]); };
+  for (size_t a = 0; a < img.size(); ++a)
+    for (size_t b = a + 1; b < img.size(); ++b) {
+      const LayoutBox &p = boxes[img[a]], &q = boxes[img[b]];
+      // panels of one figure are of comparable size: a logo beside a stamp is not one figure
+      const float pa = (p.x1 - p.x0) * (p.y1 - p.y0), qa = (q.x1 - q.x0) * (q.y1 - q.y0);
+      if (p.x0 - g <= q.x1 && q.x0 - g <= p.x1 && p.y0 - g <= q.y1 && q.y0 - g <= p.y1 && std::max(pa, qa) <= 2.5f * std::min(pa, qa))
+        grp[static_cast<size_t>(find(static_cast<int>(a)))] = find(static_cast<int>(b));
+    }
+  // A row (or column) of three or more images of about one size, evenly set out, each next one within three of their
+  // widths (heights): an infographic's icons, a figure's panels a / b / c.
+  auto like = [&](const LayoutBox &p, const LayoutBox &q) {
+    const float pw = p.x1 - p.x0, ph = p.y1 - p.y0, qw = q.x1 - q.x0, qh = q.y1 - q.y0;
+    return std::max(pw, qw) <= 1.35f * std::min(pw, qw) && std::max(ph, qh) <= 1.35f * std::min(ph, qh);
+  };
+  for (int axis = 0; axis < 2; ++axis) {
+    std::vector<size_t> ord(img.size());
+    std::iota(ord.begin(), ord.end(), size_t{0});
+    std::sort(ord.begin(), ord.end(), [&](size_t a, size_t b) { return axis == 0 ? boxes[img[a]].x0 < boxes[img[b]].x0 : boxes[img[a]].y0 < boxes[img[b]].y0; });
+    std::vector<size_t> used(img.size(), 0);
+    for (size_t s = 0; s < ord.size(); ++s) {
+      if (used[ord[s]]) continue;
+      std::vector<size_t> run = {ord[s]};
+      for (size_t t = s + 1; t < ord.size(); ++t) {
+        const LayoutBox &last = boxes[img[run.back()]], &q = boxes[img[ord[t]]];
+        const float lc = axis == 0 ? 0.5f * (last.y0 + last.y1) : 0.5f * (last.x0 + last.x1);
+        const float qc = axis == 0 ? 0.5f * (q.y0 + q.y1) : 0.5f * (q.x0 + q.x1);
+        const float span = axis == 0 ? last.y1 - last.y0 : last.x1 - last.x0;
+        const float gap = axis == 0 ? q.x0 - last.x1 : q.y0 - last.y1;
+        const float size = axis == 0 ? last.x1 - last.x0 : last.y1 - last.y0;
+        if (std::fabs(qc - lc) <= 0.5f * span && like(last, q) && gap >= 0 && gap <= 3 * size) run.push_back(ord[t]);
+      }
+      if (run.size() < 3) continue;
+      for (size_t k : run) used[k] = 1, grp[static_cast<size_t>(find(static_cast<int>(k)))] = find(static_cast<int>(run[0]));
+    }
+  }
+  std::vector<LayoutBox> add;
+  for (size_t r = 0; r < img.size(); ++r) {
+    if (find(static_cast<int>(r)) != static_cast<int>(r)) continue;
+    std::vector<size_t> m;
+    for (size_t k = 0; k < img.size(); ++k)
+      if (find(static_cast<int>(k)) == static_cast<int>(r)) m.push_back(img[k]);
+    if (m.size() < 2) continue;
+    LayoutBox f = boxes[m[0]];
+    float mh = 0, mw = 0;
+    for (size_t k : m) {
+      const LayoutBox &b = boxes[k];
+      f.x0 = std::min(f.x0, b.x0), f.y0 = std::min(f.y0, b.y0), f.x1 = std::max(f.x1, b.x1), f.y1 = std::max(f.y1, b.y1);
+      f.order = std::min(f.order, b.order), f.score = std::max(f.score, b.score);
+      if (b.role == Role::kChart) f.role = Role::kChart, f.pp_cls = b.pp_cls;
+      mh += (b.y1 - b.y0) / static_cast<float>(m.size());
+      mw = std::max(mw, b.x1 - b.x0);
+    }
+    const float reach = 0.5f * mh;
+    const std::array<float, 4> u = {f.x0, f.y0, f.x1, f.y1};
+    for (const LayoutBox &t : boxes) {  // labels around the members: short text / title regions (no taller than a member)
+      if (t.role != Role::kText && t.role != Role::kTitle) continue;
+      if (t.y1 - t.y0 > 1.2f * mh || t.x1 - t.x0 > 0.5f * (u[2] - u[0]) + mw) continue;  // short labels, not paragraphs
+      const float cx = 0.5f * (t.x0 + t.x1), cy = 0.5f * (t.y0 + t.y1);
+      if (cx < u[0] - reach || cx > u[2] + reach || cy < u[1] - reach || cy > u[3] + reach) continue;
+      f.x0 = std::min(f.x0, t.x0), f.y0 = std::min(f.y0, t.y0), f.x1 = std::max(f.x1, t.x1), f.y1 = std::max(f.y1, t.y1);
+    }
+    // V4's boxes run tight (the right / bottom edges ~0.5% inside the printed object): 1% of the page around the figure.
+    f.x0 = std::max(0.f, f.x0 - 0.01f * W), f.y0 = std::max(0.f, f.y0 - 0.01f * H);
+    f.x1 = std::min(W, f.x1 + 0.01f * W), f.y1 = std::min(H, f.y1 + 0.01f * H);
+    f.poly = {{f.x0, f.y0}, {f.x1, f.y0}, {f.x1, f.y1}, {f.x0, f.y1}}, f.shaped = false;  // the figure stands where its first member does; members keep their own (no links of their own)
+    add.push_back(std::move(f));
+  }
+  for (LayoutBox &f : add) boxes.push_back(std::move(f));
+}
+
 bool LayoutV4::load(const std::string &plan_path, int size) {
   size_ = size;
   engine_ = std::make_unique<hp::core::engine::TrtEngine>(plan_path);
@@ -276,6 +359,14 @@ std::vector<LayoutBox> LayoutV4::collect(float score_thresh) const {
   std::vector<LayoutBox> res;
   for (size_t i = 0; i < out.size(); ++i)
     if (!drop[i]) res.push_back(std::move(out[i]));
+  // Text running up a side margin (an arXiv stamp, a running side label; V4 calls it vertical or aside text): a text
+  // region in the outer tenth of the page width, over three times as tall as it is wide, is page furniture.
+  for (LayoutBox &b : res) {
+    const std::string_view l = kPPLabels[static_cast<size_t>(b.pp_cls)];
+    const bool texty = l == "vertical_text" || l == "aside_text" || l == "text";
+    if (texty && (b.x1 < 0.1f * W || b.x0 > 0.9f * W) && b.y1 - b.y0 > 3 * (b.x1 - b.x0)) b.role = Role::kPageHeader;
+  }
+  group_figures(res, W, H);
   std::stable_sort(res.begin(), res.end(), [](const LayoutBox &a, const LayoutBox &b) { return a.order < b.order; });
   return res;
 }

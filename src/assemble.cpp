@@ -314,11 +314,15 @@ AssembledPage assemble_page(int page_index, int w, int h, const std::vector<Layo
   AssembledPage page;
   if (v4) splice_inline_formulas(lines, layout_in, formulas);
   // ── layout in the PP vocabulary ── (key: the V4 reading order; inline formulas live inside their lines)
-  struct L { LayoutBox b; int cls; int src; double key = 0; };
+  struct L { LayoutBox b; int cls; int src; double key = 0; int level = 0; };
   std::vector<L> lay;
   for (size_t i = 0; i < layout_in.size(); ++i) {
     if (v4 && layout_in[i].role == Role::kInlineFormula) continue;
-    lay.push_back({layout_in[i], pp_class_id(core_label(layout_in[i])), static_cast<int>(i), static_cast<double>(layout_in[i].order)});
+    // Furniture by role (V4's margin vertical text included) is the core's header / footer: left out of the text.
+    const int cls = v4 && is_furniture(layout_in[i].role)
+                        ? pp_class_id(layout_in[i].role == Role::kPageHeader ? "header" : "footer")
+                        : pp_class_id(core_label(layout_in[i]));
+    lay.push_back({layout_in[i], cls, static_cast<int>(i), static_cast<double>(layout_in[i].order)});
   }
 
   // doc_title: on the first page, the Title whose lines are tallest (and clearly
@@ -465,6 +469,47 @@ AssembledPage assemble_page(int page_index, int w, int h, const std::vector<Layo
       }
       const bool caps = upper >= 4 && lower == 0 && m.size() == 1;
       if (bold || tall || caps) r.cls = title_cls;
+    }
+    // Heading depth, as OrderNet's page assembly sets it: section headings in tiers of size (median line height,
+    // within 12%), largest first, from "##" (the layout's doc title is the "#"); a numbered heading takes its depth
+    // from the numbering ("2" ##, "2.1" ###, "2.1.3" ####).
+    const int ref_cls = pp_class_id("reference");
+    auto numbering_depth = [&](const std::string &t) {
+      size_t i = t.find_first_not_of(' ');
+      if (i == std::string::npos || !std::isdigit(static_cast<unsigned char>(t[i]))) return 0;
+      int depth = 0;
+      while (i < t.size() && std::isdigit(static_cast<unsigned char>(t[i]))) {
+        size_t j = i;
+        while (j < t.size() && std::isdigit(static_cast<unsigned char>(t[j]))) ++j;
+        if (j - i > 2) return 0;  // a year or a figure, not a section number
+        ++depth;
+        if (j < t.size() && t[j] == '.' && j + 1 < t.size() && std::isdigit(static_cast<unsigned char>(t[j + 1]))) i = j + 1;
+        else {
+          i = j;
+          break;
+        }
+      }
+      if (i < t.size() && (t[i] == '.' || t[i] == ')')) ++i;
+      return i < t.size() && t[i] == ' ' && depth <= 4 ? depth : 0;
+    };
+    std::vector<std::pair<float, size_t>> heads;
+    for (size_t k = 0; k < lay.size(); ++k) {
+      if (lay[k].cls != title_cls && lay[k].cls != ref_cls) continue;
+      std::vector<float> lh;
+      for (int i : members(lay[k].b)) lh.push_back(lines[static_cast<size_t>(i)].y1 - lines[static_cast<size_t>(i)].y0);
+      if (lh.empty()) continue;
+      std::nth_element(lh.begin(), lh.begin() + static_cast<long>(lh.size() / 2), lh.end());
+      heads.push_back({lh[lh.size() / 2], k});
+    }
+    std::sort(heads.begin(), heads.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+    float tier_h = 0;
+    int tier = -1;
+    for (const auto &[hh, k] : heads) {
+      if (tier < 0 || hh < 0.88f * tier_h) ++tier, tier_h = hh;
+      lay[k].level = std::min(2 + tier, 4);
+      const std::vector<int> m = members(lay[k].b);
+      if (!m.empty())
+        if (const int d = numbering_depth(lines[static_cast<size_t>(m.front())].text)) lay[k].level = std::min(1 + d, 5);
     }
   }
 
@@ -637,6 +682,8 @@ AssembledPage assemble_page(int page_index, int w, int h, const std::vector<Layo
       return ra != rb ? ra < rb : la.x0 < lb.x0;
     });
     res.reading_order = std::move(ord);
+    mo.heading_level.assign(res.layout.size(), 0);
+    for (size_t i = 0; i < lay.size() && i < res.layout.size(); ++i) mo.heading_level[i] = lay[i].level;
     mo.region_key = std::move(key);
     mo.caption_as_heading = false;
     mo.inject_labels = false;
@@ -646,6 +693,7 @@ AssembledPage assemble_page(int page_index, int w, int h, const std::vector<Layo
     mo.bullet_lists = true;
     mo.dehyphenate = true;
     mo.plain_headings = true;
+    mo.class_forms = true;
     mo.ignore_labels.erase("seal");  // a seal is an image: linked when extracted, else its text stays (image_text_when_unlinked)
     mo.min_text_codepoints = 1;      // a one-character region (a label, a digit) is text too, as on the D-FINE path
     page.ordered_by_model = true;
