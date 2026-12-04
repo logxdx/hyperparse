@@ -252,6 +252,9 @@ void RenderPool::unpin_and_release() {
 
 void RenderPool::supervisor_main() {
   signal(SIGINT, SIG_IGN);  // Ctrl-C is the parent's call; it tears the pool down
+  // pdfium's system font list, built once here: every worker forked below (recycled ones too) inherits it instead
+  // of scanning the installed fonts on its first page (0.2-0.7 s each, 8 at once on a document's first pages).
+  warm_pdfium_fonts();
   ::close(job_w_);           // EOF on the job pipe must depend on the parent alone
   ::close(done_r_);
   sigset_t chld;

@@ -30,4 +30,9 @@ class PdfRaster {
   void *doc_ = nullptr;
 };
 
+// Makes pdfium build its system font list now (it scans every installed font file on the first page that
+// needs a non-embedded font: ~0.2-0.6 s with ~1000 system fonts, paid by every fresh render worker on its first
+// such page). Called by the render-pool supervisor before it forks workers, so they inherit the list.
+void warm_pdfium_fonts();
+
 }  // namespace hp
