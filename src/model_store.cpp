@@ -83,7 +83,7 @@ bool needed(ModelGroup g, ModelNeeds n) {
          (g == ModelGroup::kTables && n.tables) || (g == ModelGroup::kOrder && n.ordernet);
 }
 
-// A plan is needed when its group is, and (models with precision variants) it is the chosen one.
+// A plan is needed when its group is, and (models with alternative plans) it is the chosen one.
 bool needed(const PlanSpec &s, const ModelNeeds &n) {
   if (!needed(s.group, n)) return false;
   if (s.small_print) return s.ocr_tier == n.fine_tier && n.fine_tier != n.rec_tier && !n.rec_probs;
@@ -93,7 +93,7 @@ bool needed(const PlanSpec &s, const ModelNeeds &n) {
   if (s.variant.empty()) return true;
   if (s.group == ModelGroup::kOcr) return s.variant == (n.rec_probs ? "probs" : "logits");
   if (s.group == ModelGroup::kLayout) return s.variant == n.layout;
-  return s.variant == (s.group == ModelGroup::kTables ? n.tables_precision : n.order_precision);
+  return true;
 }
 
 bool needed(const ModelAsset &a, const ModelNeeds &n) {
@@ -350,7 +350,7 @@ fs::path download_snapshot(const fs::path &repo, const std::string &rev) {
   std::fprintf(stderr, "downloading %s@%.12s into %s\n", kModelRepo, sha.c_str(), repo.c_str());
   json manifest;
   // What hp uses: the files manifest.json lists, plus the top-level notes (licenses, README).
-  // Anything else in the repo (fp32/: the FP32 sources of converted models) stays on the Hub.
+  // Anything else in the repo (the FP32 sources tablenet.onnx / order.onnx) stays on the Hub.
   auto wanted = [&](const std::string &f) {
     if (f == "manifest.json" || !manifest.is_object()) return true;
     for (const json &e : manifest["files"])

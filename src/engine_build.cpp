@@ -484,31 +484,23 @@ std::vector<PlanSpec> make_specs() {
   kvc.half_io = {"kb", "vb", "ck", "cv", "kn", "vn", "logits"};
   kvc.optional = true;
   s.push_back(std::move(kvc));
-  // LayoutNet, FP16 (autocast; attention masks -3e4 instead of -1e9 so they fit) or INT8 (Q/DQ,
-  // rest FP16). Units 2..1500 (pages with more skip the model, as the reference does).
-  // OmniDocBench table pages, CPU reference: TEDS FP32 0.511, FP16 0.511, INT8 0.498.
+  // LayoutNet, FP16 (autocast; attention masks -3e4 instead of -1e9 so they fit). Units 2..1500
+  // (pages with more skip the model, as the reference does). OmniDocBench table pages, CPU
+  // reference: TEDS FP32 0.511, FP16 0.511.
   auto units = [](int64_t n) { return std::vector<int64_t>{1, n}; };
-  for (const char *v : {"fp16", "int8"}) {
-    PlanSpec t{std::string("tablenet_") + v + ".onnx", table_plan(v), ModelGroup::kTables,
+  s.push_back({kTableOnnx, kTablePlan, ModelGroup::kTables,
                {{{"feats", {1, 2, 68}, {1, 256, 68}, {1, 1500, 68}},
                  {"mask", units(2), units(256), units(1500)},
                  {"pairf", {1, 2, 2, 2}, {1, 256, 256, 2}, {1, 1500, 1500, 2}},
                  fixed("image", {1, 1, 1024, 1024}),
                  {"boxes", {1, 2, 4}, {1, 256, 4}, {1, 1500, 4}},
                  fixed("valid", {1, 2})}},
-               2.0};
-    t.variant = v;  // by name: a positional initializer here once landed in a field added before it
-    s.push_back(std::move(t));
-  }
-  // OrderNet, FP16 or INT8 (both scored like FP32 on olmOCR-bench / OmniDocBench order), lines
-  // 2..2048 (longer pages keep XY-cut).
-  for (const char *v : {"fp16", "int8"}) {
-    PlanSpec o{std::string("order_") + v + ".onnx", order_plan(v), ModelGroup::kOrder,
+               2.0});
+  // OrderNet, FP16 (scored like FP32 on olmOCR-bench / OmniDocBench order), lines 2..2048 (longer
+  // pages keep XY-cut).
+  s.push_back({kOrderOnnx, kOrderPlan, ModelGroup::kOrder,
                {{{"feats", {1, 2, 16}, {1, 256, 16}, {1, 2048, 16}}, {"mask", {1, 2}, {1, 256}, {1, 2048}}}},
-               2.0};
-    o.variant = v;
-    s.push_back(std::move(o));
-  }
+               2.0});
   // Page orientation (PP-LCNet_x1_0_doc_ori, FP32, fixed 1x3x224x224; orient.h). Optional: only
   // when doc_ori.onnx is in the models dir.
   PlanSpec ori{"doc_ori.onnx", "doc_ori.plan", ModelGroup::kOcr, {{fixed("x", {1, 3, 224, 224})}}, 1.0};

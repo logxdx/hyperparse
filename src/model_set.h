@@ -57,8 +57,6 @@ struct ModelConfig {
   bool orient = true;            // load the page-orientation model when the models dir has it (orient.h)
   bool table_cells = true;       // load the table-cell detector when the models dir has it (table_cells.h)
   bool scripts = true;           // load the script router when the models dir has it (script_router.h)
-  std::string tables_precision = "fp16";  // LayoutNet plan: fp16 | int8
-  std::string order_precision = "fp16";   // OrderNet plan: fp16 | int8
   RecMode rec = RecMode::kColumnBudget;
   // Layout engine and pipeline: dfine (D-FINE regions, OrderNet reading order) | v4 (PP-DocLayoutV4: its 25 classes
   // and its own reading order; OrderNet is not loaded).
@@ -68,7 +66,7 @@ struct ModelConfig {
 // What prepare_models() must download and build for `cfg`.
 inline ModelNeeds model_needs(const ModelConfig &cfg) {
   return {cfg.ocr,         cfg.formula,          cfg.tables,
-          cfg.ordernet && cfg.layout != "v4", cfg.tables_precision, cfg.order_precision,
+          cfg.ordernet && cfg.layout != "v4",
           cfg.rec == RecMode::kWidthBucket,      cfg.det_tier, cfg.rec_tier,
           cfg.fine_tier, cfg.layout};
 }

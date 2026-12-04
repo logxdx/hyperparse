@@ -92,7 +92,7 @@ hyperparse <in.pdf> [options]
 | `--models DIR` | Use model files from a local folder instead of Hugging Face. |
 | `--prepare-models` | Download the models, build the engines and exit. |
 
-Run `hyperparse --help` for the full list, including worker counts and engine precision settings.
+Run `hyperparse --help` for the full list, including worker counts and model choices.
 
 ### Table-cell detector
 
@@ -458,16 +458,15 @@ score the same as the FP32 ones and run 1.4 to 2 times faster.
 | **LayoutNet** (from [OCRia-nano-1](https://huggingface.co/llamaindex/OCRia-nano-1)) | A table-structure model with 4.3 million parameters that works on text units and the page image. It runs on pages where the layout model finds a table. Compared with grids built from text positions, it raises OmniDocBench TEDS from 0.480 to 0.643 (135 tables) and olmOCR-bench table tests from 53.4 to 68.0, at about 25 ms per table page. Its features and decoder are ported from LiteParse and checked against it page by page (`tests/tablenet_parity.cpp`). |
 | **[Drogon](https://github.com/drogonframework/drogon)** | A fast asynchronous C++ HTTP server. |
 
-The table and reading-order models also have INT8 versions (`--tables-precision int8`,
-`--order-precision int8`). FP16 is the default because it matches FP32 on every benchmark, while
-INT8 LayoutNet is slower and loses 1.4 TEDS points (see `tools/quant`). Network times in
-TensorRT for one page, including copies to and from the GPU, in ms at 64, 256 and 1,024 lines or
-text units:
+The table and reading-order models run in FP16, which matches FP32 on every benchmark (INT8 was
+tried and dropped: LayoutNet got slower and lost 1.4 TEDS points; see `tools/quant`). Network
+times in TensorRT for one page, including copies to and from the GPU, in ms at 64, 256 and 1,024
+lines or text units:
 
-| Model | FP32 | FP16 (default) | INT8 |
-|---|---|---|---|
-| OrderNet | 0.36, 0.50, 3.90 | 0.30, 0.40, 2.40 | 0.27, 0.39, 2.06 |
-| LayoutNet | 1.27, 1.70, 9.50 | 0.81, 1.18, 6.56 | 0.84, 1.25, 7.41 |
+| Model | FP32 | FP16 (used) |
+|---|---|---|
+| OrderNet | 0.36, 0.50, 3.90 | 0.30, 0.40, 2.40 |
+| LayoutNet | 1.27, 1.70, 9.50 | 0.81, 1.18, 6.56 |
 
 ## Repository layout
 

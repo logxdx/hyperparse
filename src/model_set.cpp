@@ -119,7 +119,7 @@ ModelSet::ModelSet(const ModelConfig &cfg) : cfg_(cfg) {
   if (cfg_.tables) {
     t = Clock::now();
     tablenet_ = std::make_unique<tn::TableNet>();
-    const std::string plan = d + "/" + table_plan(cfg_.tables_precision);
+    const std::string plan = d + "/" + kTablePlan;
     if (!tablenet_->load(plan)) throw std::runtime_error("LayoutNet load failed: " + plan);
     // Table-cell detector: optional (its plan exists only when the models dir carries
     // table_cells_fp16.onnx; snapshots from before it was added do not).
@@ -133,7 +133,7 @@ ModelSet::ModelSet(const ModelConfig &cfg) : cfg_(cfg) {
   if (cfg_.ordernet) {
     t = Clock::now();
     ordernet_ = std::make_unique<on::OrderNet>();
-    const std::string plan = d + "/" + order_plan(cfg_.order_precision);
+    const std::string plan = d + "/" + kOrderPlan;
     if (!ordernet_->load(plan)) throw std::runtime_error("OrderNet load failed: " + plan);
     load_times_.order_ms = ms_since(t);
     mark(load_times_.order_mib);

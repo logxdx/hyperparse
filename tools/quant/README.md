@@ -1,8 +1,10 @@
 # Reduced-precision LayoutNet / OrderNet
 
-How `tablenet_{fp16,int8}.onnx` and `order_{fp16,int8}.onnx` in `logxdx/hyperparse-models` were
-made, with NVIDIA ModelOpt 0.48 and ONNX Runtime on CPU (`CUDA_VISIBLE_DEVICES=`). The scripts
-hold the paths they were run with at the top; edit them for another machine.
+How `tablenet_fp16.onnx` and `order_fp16.onnx` in `logxdx/hyperparse-models` were made from the
+FP32 sources there (`tablenet.onnx`, `order.onnx`), with NVIDIA ModelOpt 0.48 and ONNX Runtime on
+CPU (`CUDA_VISIBLE_DEVICES=`), and the INT8 versions hp no longer uses (kept in the private
+`logxdx/hyperparse-models-int8`). The scripts hold the paths they were run with at the top; edit
+them for another machine.
 
 1. `make_calib.py`: calibration batches (NPZ) from the parity dumps (`tools/tablenet`,
    `tools/ordernet`): 64 OrderNet pages, 32 LayoutNet pages (OmniDocBench, olmOCR-bench).

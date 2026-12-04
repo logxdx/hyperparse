@@ -58,8 +58,6 @@ constexpr const char *kUsage =
     "                         (code-block, title, ...); comma-separated. Images are linked in\n"
     "                         the Markdown where they stand, tables just before their table\n"
     "  --extract-dir DIR      where the PNGs go (default: <md or out or pdf name>_images/)\n"
-    "  --tables-precision P   LayoutNet engine: fp16 (default) | int8\n"
-    "  --order-precision P    OrderNet engine: fp16 (default) | int8\n"
     "  --rec budget|bucket    text-recognition batching (budget)\n"
     "  --det-model M          PP-OCRv6 text detector: tiny (default) | small | medium\n"
     "  --rec-model M          PP-OCRv6 text recognizer: tiny (default) | small | medium\n"
@@ -130,11 +128,6 @@ Args parse_args(int argc, char **argv) {
       if (v == "v4") a.engine.models.ordernet = a.parse.ordernet = false;  // V4 orders the page itself
     }
     else if (k == "--no-scripts") a.engine.models.scripts = false;
-    else if (k == "--tables-precision" || k == "--order-precision") {
-      const std::string v = next();
-      if (v != "fp16" && v != "int8") throw std::runtime_error(k + " fp16|int8");
-      (k == "--tables-precision" ? a.engine.models.tables_precision : a.engine.models.order_precision) = v;
-    }
     else if (k == "--tables-dpi") a.parse.tables_dpi = to_int(k, next());
     else if (k == "--table-model") {
       const std::string v = next();

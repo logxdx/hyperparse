@@ -28,7 +28,7 @@ struct PlanSpec {
   std::string ocr_tier = {};  // PP-OCRv6 tier of a det / rec plan ("tiny", "small", "medium"); "" = not tiered
   bool ocr_rec = false;       // a recognizer plan (follows the rec tier), else a detector plan
   bool small_print = false;   // the small-print recognizer plan (follows ModelConfig::fine_tier only)
-  std::string variant = {};  // precision variant ("fp16", "int8") for models that have several; "" = the only one
+  std::string variant = {};  // which of several alternative plans this is (rec logits | probs, layout dfine | v4); "" = the only one
   // Built and loaded only when its ONNX is in the models dir (a model the HF repo may not carry yet).
   bool optional = false;
   // Never expected in the models repo (an experiment's model): built only from a models dir (--models) that holds it.
@@ -88,10 +88,12 @@ inline constexpr const char *kLayoutV4Onnx = "layout_v4_800.onnx";
 inline constexpr const char *kLayoutV4Plan = "layout_v4_800.plan";
 inline constexpr int kLayoutV4Size = 800;
 
-// LayoutNet (OCRia-nano-1's tablenet) and OrderNet (Indra OCR's order) come in reduced-precision
-// variants: tablenet_<v>.onnx / order_<v>.onnx -> tablenet_<v>.plan / order_<v>.plan, v = fp16 | int8.
-inline std::string table_plan(const std::string &variant) { return "tablenet_" + variant + ".plan"; }
-inline std::string order_plan(const std::string &variant) { return "order_" + variant + ".plan"; }
+// LayoutNet (OCRia-nano-1's tablenet) and OrderNet (Indra OCR's order), FP16 (made from the FP32 sources
+// tablenet.onnx / order.onnx, tools/quant).
+inline constexpr const char *kTableOnnx = "tablenet_fp16.onnx";
+inline constexpr const char *kTablePlan = "tablenet_fp16.plan";
+inline constexpr const char *kOrderOnnx = "order_fp16.onnx";
+inline constexpr const char *kOrderPlan = "order_fp16.plan";
 // Table-cell detector (table_cells.h), FP16; optional (models repo snapshots from before it was added).
 inline constexpr const char *kCellsOnnx = "table_cells_fp16.onnx";
 inline constexpr const char *kCellsPlan = "table_cells_fp16.plan";

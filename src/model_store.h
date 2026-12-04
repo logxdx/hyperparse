@@ -13,10 +13,8 @@ inline constexpr const char *kModelRepo = "logxdx/hyperparse-models";
 struct ModelNeeds {
   bool ocr = true;
   bool formula = true;
-  bool tables = true;    // LayoutNet (tablenet_<precision>.onnx)
-  bool ordernet = true;  // OrderNet (order_<precision>.onnx)
-  std::string tables_precision = "fp16";  // fp16 | int8
-  std::string order_precision = "fp16";   // fp16 | int8
+  bool tables = true;    // LayoutNet (tablenet_fp16.onnx)
+  bool ordernet = true;  // OrderNet (order_fp16.onnx)
   bool rec_probs = false;  // the width-bucket recogniser's softmax plan instead of the logits plan
   std::string det_tier = "tiny";  // PP-OCRv6 text detector: tiny | small | medium
   std::string rec_tier = "tiny";  // PP-OCRv6 text recognizer: tiny | small | medium

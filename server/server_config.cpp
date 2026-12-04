@@ -46,11 +46,9 @@ constexpr const char *kUsage =
     "  --no-ordernet          don't load OrderNet (reading order by XY-cut instead)\n"
     "  --no-scripts           don't load the script router (Indra OCR's recognizers for\n"
     "                         scripts PP-OCRv6 does not read)\n"
-    "  --tables-precision P   LayoutNet engine: fp16 (default) | int8\n"
     "  --table-model M        default table model per request (table_model=): auto (the\n"
     "                         table-cell detector for ruled tables, LayoutNet for the\n"
-    "                         others), cells, layoutnet\n"
-    "  --order-precision P    OrderNet engine: fp16 (default) | int8\n";
+    "                         others), cells, layoutnet\n";
 
 int to_int(const std::string &k, const std::string &v) {
   char *end = nullptr;
@@ -128,11 +126,6 @@ ServerConfig parse_server_config(int argc, char **argv) {
       else if (v == "cells") c.table_model = hp::TableModel::kCells;
       else if (v == "layoutnet") c.table_model = hp::TableModel::kLayoutNet;
       else throw std::runtime_error("--table-model auto|cells|layoutnet");
-    }
-    else if (k == "--tables-precision" || k == "--order-precision") {
-      const std::string v = next();
-      if (v != "fp16" && v != "int8") throw std::runtime_error(k + " fp16|int8");
-      (k == "--tables-precision" ? c.engine.models.tables_precision : c.engine.models.order_precision) = v;
     }
     else if (k == "--ocr-model" || k == "--det-model" || k == "--rec-model") {
       const std::string v = next();
