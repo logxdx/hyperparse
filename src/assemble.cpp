@@ -77,12 +77,26 @@ std::vector<size_t> cp_offsets(const std::string &s) {
 // half the smaller height, at least 30% of the box across the line). The covered characters are estimated from the
 // box's place along the line, widened to whole words (trailing . , ; : stay outside); ranges are taken on the
 // original text and applied right to left. Style runs inside a replaced range go, later ones shift.
+// HP_V4_INLINE: ocr (default) only into OCR'd lines (a text layer already holds the math as text), all, 0 (off).
+const std::string &inline_mode() {
+  static const std::string mode = std::getenv("HP_V4_INLINE") ? std::getenv("HP_V4_INLINE") : "ocr";
+  return mode;
+}
+
+// The splice's geometric test: formula box `fb` sits on line `ln`.
+bool on_line(const PageLine &ln, const LayoutBox &fb) {
+  if (ln.x1 - ln.x0 <= 1.f) return false;
+  const float ov = std::min(ln.y1, fb.y1) - std::max(ln.y0, fb.y0);
+  if (ov < 0.5f * std::min(ln.y1 - ln.y0, fb.y1 - fb.y0)) return false;
+  const float ox = std::min(ln.x1, fb.x1) - std::max(ln.x0, fb.x0);
+  return ox >= 0.3f * (fb.x1 - fb.x0);
+}
+
 void splice_inline_formulas(std::vector<PageLine> &lines, const std::vector<LayoutBox> &layout,
                             const std::vector<PageFormula> &formulas) {
   struct Cut { size_t a, b; std::string latex; };
   std::vector<std::vector<Cut>> cuts(lines.size());
-  // HP_V4_INLINE: ocr (default) only into OCR'd lines (a text layer already holds the math as text), all, 0 (off).
-  static const std::string mode = std::getenv("HP_V4_INLINE") ? std::getenv("HP_V4_INLINE") : "ocr";
+  const std::string &mode = inline_mode();
   if (mode == "0") return;
   for (const PageFormula &f : formulas) {
     if (f.layout_index < 0 || f.layout_index >= static_cast<int>(layout.size())) continue;
@@ -97,12 +111,8 @@ void splice_inline_formulas(std::vector<PageLine> &lines, const std::vector<Layo
     for (size_t li = 0; li < lines.size(); ++li) {
       const PageLine &ln = lines[li];
       if (mode == "ocr" && !ln.ocr) continue;
+      if (!on_line(ln, fb)) continue;
       const float lw = ln.x1 - ln.x0;
-      if (lw <= 1.f) continue;
-      const float ov = std::min(ln.y1, fb.y1) - std::max(ln.y0, fb.y0);
-      if (ov < 0.5f * std::min(ln.y1 - ln.y0, fb.y1 - fb.y0)) continue;
-      const float ox = std::min(ln.x1, fb.x1) - std::max(ln.x0, fb.x0);
-      if (ox < 0.3f * (fb.x1 - fb.x0)) continue;
       const std::vector<size_t> off = cp_offsets(ln.text);
       const size_t n = off.size() - 1;
       if (!n) continue;
@@ -305,6 +315,22 @@ std::vector<PageLine> merge_into_lines(const std::vector<PageLine> &in, const st
     out_region = it_region;
   }
   return out;
+}
+
+std::vector<char> formula_reads(const std::vector<LayoutBox> &layout, const std::vector<PageLine> &items) {
+  std::vector<char> want(layout.size(), 0);
+  const std::string &mode = inline_mode();
+  bool any_inline = false;
+  for (size_t i = 0; i < layout.size(); ++i) {
+    want[i] = layout[i].role == Role::kFormula || (layout[i].role == Role::kInlineFormula && mode != "0" && mode != "ocr");
+    any_inline = any_inline || (layout[i].role == Role::kInlineFormula && mode == "ocr");
+  }
+  if (!any_inline || std::none_of(items.begin(), items.end(), [](const PageLine &l) { return l.ocr; })) return want;
+  const std::vector<PageLine> lines = merge_into_lines(items, &layout);
+  for (size_t i = 0; i < layout.size(); ++i)
+    if (layout[i].role == Role::kInlineFormula)
+      want[i] = std::any_of(lines.begin(), lines.end(), [&](const PageLine &ln) { return ln.ocr && on_line(ln, layout[i]); });
+  return want;
 }
 
 AssembledPage assemble_page(int page_index, int w, int h, const std::vector<LayoutBox> &layout_in,

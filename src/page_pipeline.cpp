@@ -169,20 +169,14 @@ tn::PageInput table_input(PageWork &w) {
   return in;
 }
 
-// Regions the formula model reads: display formulas, and (V4, HP_V4_INLINE != 0) inline formulas (assemble.cpp
-// splices them into OCR'd lines, or into every line with HP_V4_INLINE=all).
-bool is_formula_crop(const LayoutBox &b) {
-  static const bool inline_on = !std::getenv("HP_V4_INLINE") || std::string(std::getenv("HP_V4_INLINE")) != "0";
-  return b.role == Role::kFormula || (inline_on && b.role == Role::kInlineFormula);
-}
-
 // Copy every display-formula crop out of the page slot so the slot can be reused
 // while the formulas wait for the formula thread.
 void copy_formula_crops(const uint8_t *page, int w, int h, PageWork &pw) {
   const auto &boxes = pw.result.layout;
+  const std::vector<char> want = formula_reads(boxes, pw.items);
   for (size_t i = 0; i < boxes.size(); ++i) {
     const auto &b = boxes[i];
-    if (!is_formula_crop(b)) continue;
+    if (!want[i]) continue;
     const int x0 = std::clamp(static_cast<int>(b.x0), 0, w - 1), y0 = std::clamp(static_cast<int>(b.y0), 0, h - 1);
     const int x1 = std::clamp(static_cast<int>(std::ceil(b.x1)), x0 + 1, w);
     const int y1 = std::clamp(static_cast<int>(std::ceil(b.y1)), y0 + 1, h);
@@ -198,9 +192,10 @@ void copy_formula_crops(const uint8_t *page, int w, int h, PageWork &pw) {
 // copy_formula_crops from the page on the GPU (a page turned there; its stream is idle here).
 void copy_formula_crops_dev(const uint8_t *page_dev, int w, int h, PageWork &pw) {
   const auto &boxes = pw.result.layout;
+  const std::vector<char> want = formula_reads(boxes, pw.items);
   for (size_t i = 0; i < boxes.size(); ++i) {
     const auto &b = boxes[i];
-    if (!is_formula_crop(b)) continue;
+    if (!want[i]) continue;
     const int x0 = std::clamp(static_cast<int>(b.x0), 0, w - 1), y0 = std::clamp(static_cast<int>(b.y0), 0, h - 1);
     const int x1 = std::clamp(static_cast<int>(std::ceil(b.x1)), x0 + 1, w);
     const int y1 = std::clamp(static_cast<int>(std::ceil(b.y1)), y0 + 1, h);

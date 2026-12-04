@@ -69,6 +69,12 @@ struct AssembledPage {
 // region (the smallest box holding each), so lines of neighbouring columns stay apart.
 std::vector<PageLine> merge_into_lines(const std::vector<PageLine> &items, const std::vector<LayoutBox> *layout = nullptr);
 
+// V4 inline formulas (HP_V4_INLINE): which of `layout`'s regions the formula model must read for assemble_page to
+// use its LaTeX. Display formulas always; inline formulas with HP_V4_INLINE=all always, with 0 never, and in the
+// default mode (ocr) only when one of the page's OCR'd lines (merge_into_lines(items, &layout), as assembly merges
+// them) passes splice_inline_formulas' geometric test, so skipping the others changes no Markdown.
+std::vector<char> formula_reads(const std::vector<LayoutBox> &layout, const std::vector<PageLine> &items);
+
 // `items` are the spans before merge_into_lines (table cells come from them);
 // `lines` are the merged lines.
 // `model_tables`: LayoutNet's tables; each goes to the Table region it overlaps most (at least
