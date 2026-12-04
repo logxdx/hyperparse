@@ -4,6 +4,8 @@ hyperparse is a PDF parser that runs on an NVIDIA GPU. It turns a PDF into layou
 lines, tables, LaTeX formulas and Markdown, and it can save pictures and tables as images. It is
 written in C++ and CUDA, runs every model through TensorRT, and parses 26 to 95 pages per second
 on a 6 GB laptop GPU: formula-heavy papers at the low end, born-digital documents at the high end.
+It has two layout pipelines: D-FINE with OrderNet reading order (the default) and PP-DocLayoutV4
+with its own reading order (`--layout-model v4`).
 
 ## Contents
 
@@ -31,11 +33,11 @@ large GPU and a Python runtime. hyperparse is built to do the same job on a sing
 
 | Area | What it does |
 |---|---|
-| Layout | Finds 12 region types on every page: text, title, table, picture, formula, caption, code, stamp, chemical structure, footnote, page header and page footer. |
+| Layout | Two pipelines (see [Layout pipelines](#layout-pipelines)). D-FINE, the default, finds 12 region types: text, title, table, picture, formula, caption, code, stamp, chemical structure, footnote, page header and page footer. PP-DocLayoutV4 finds 25, adding document titles, abstracts, asides, references, tables of contents, charts, inline formulas, seals and header and footer logos. |
 | Text | Keeps the PDF's text layer where it is usable and runs OCR elsewhere, per page or per region. Scans that are sideways or upside down are turned upright first, and so are pages whose text runs sideways, such as a landscape table on a portrait page. |
 | OCR models | PP-OCRv6 in three sizes (tiny, small, medium), chosen separately for text detection and recognition. Tiny is the default. |
 | Scripts | Lines in scripts PP-OCRv6 does not read (Cyrillic, Greek, Arabic, Hebrew, Indic scripts, Thai, Lao, Khmer, Hangul, Armenian, Georgian, Ethiopic, ...) are read again by Indra OCR's recognizers (see [Script router](#script-router)). |
-| Reading order | OrderNet orders the lines on each page and groups them into paragraphs, headings and lists. XY-cut ordering is available as a fallback. |
+| Reading order | D-FINE pipeline: OrderNet orders the lines on each page and groups them into paragraphs, headings and lists, with XY-cut as a fallback. V4 pipeline: the layout model's own reading-order heads order the regions. |
 | Tables | LayoutNet recovers rows, columns, spanning cells and header rows, written as HTML inside the Markdown and cleaned up the way LiteParse does. Ruled tables take their structure from a table-cell detector instead (see [Table-cell detector](#table-cell-detector)). Without LayoutNet, tables are built from the text positions. |
 | Formulas | Display formulas become LaTeX. Inline math in PDFs made with TeX is read from the PDF's glyphs. |
 | Styles | Bold, italic, code, strikethrough, underline, superscripts and subscripts from the text layer are kept as Markdown. |
@@ -55,6 +57,7 @@ ninja -C build
 cmake --install build            # installs to dist/ and links the binaries into ~/.local/bin
 
 hyperparse --prepare-models      # first run only: downloads the models and builds the engines (about 12 minutes)
+hyperparse --prepare-models --layout-model v4   # optional: the V4 pipeline's layout engine
 hyperparse doc.pdf --md doc.md
 hyperparse_server --port 8080    # then open http://localhost:8080 (API documentation at /docs)
 ```
@@ -82,17 +85,51 @@ hyperparse <in.pdf> [options]
 | `--extract-dir DIR` | Folder for the saved images (default `<name>_images/` next to the Markdown file). |
 | `--det-model`, `--rec-model`, `--ocr-model` | OCR model size for detection, recognition, or both: `tiny` (default), `small` or `medium`. |
 | `--no-formula` | Skip formula recognition. |
-| `--no-tables` | Build tables from text positions instead of the LayoutNet model. |
+| `--no-tables` | Load no table model (neither LayoutNet nor the table-cell detector) and build tables from text positions. |
 | `--table-model auto\|cells\|layoutnet` | Which model gives table structure. `auto` (default) uses the table-cell detector for ruled tables when it is installed and LayoutNet for the rest; `cells` uses the detector for every table; `layoutnet` never uses it. Server: `table_model=` per request, `--table-model` for the default. |
-| `--layout-model dfine\|v4` | The layout pipeline. `dfine` (default): D-FINE layout (12 classes) with OrderNet reading order. `v4`: PP-DocLayoutV4 (25 classes: titles, captions, notes, asides, references, table of contents, inline formulas, charts, seals, ...) with its own reading order, rendered by the region renderer; OrderNet is not loaded. Everything else (OCR, formulas, tables) is shared. Server: `--layout-model`. |
-| `--no-ordernet` | Use XY-cut reading order instead of the OrderNet model. |
+| `--layout-model dfine\|v4` | The layout pipeline: `dfine` (default), D-FINE layout with OrderNet reading order, or `v4`, PP-DocLayoutV4 with its own reading order. See [Layout pipelines](#layout-pipelines). Server: the same flag. |
+| `--no-ordernet` | D-FINE pipeline: use XY-cut reading order instead of the OrderNet model. No effect with `v4`. |
 | `--no-scripts` | Keep PP-OCRv6's reading of every OCR line instead of re-reading lines in other scripts with Indra OCR (the [script router](#script-router)). Server: the same flag. |
 | `--small-text-model M` / `--small-text-pt N` | Pages of small print (most detected lines at most N pt high, 10.5) are detected again and read by the M tier (medium by default; `none` turns it off). olmOCR long_tiny_text 80.3 -> 84.2, multi_column 77.0 -> 78.1 with the small tier; about 85 ms more per small-print page and ~0.75 GB more GPU memory (a smaller recognizer plan, 8 x 2048; `--gpu-memory auto` leaves it out unless 1 GiB stays free beyond the estimate). Server: the same flags. |
-| `--gpu-memory auto\|full` | `auto` leaves out the formula model, then LayoutNet, if the GPU has too little free memory (default). `full` loads everything. |
+| `--gpu-memory auto\|full` | `auto` (default): if the GPU has too little free memory at load, leave out the small-print tier, then the formula model, then the table models. `full` loads everything. |
 | `--models DIR` | Use model files from a local folder instead of Hugging Face. |
-| `--prepare-models` | Download the models, build the engines and exit. |
+| `--prepare-models` | Download the models, build the engines and exit. It prepares the models the other options ask for, so run it once more with `--layout-model v4` for the V4 pipeline. |
 
 Run `hyperparse --help` for the full list, including worker counts and model choices.
+
+### Layout pipelines
+
+`--layout-model` chooses between two layout pipelines. Text-layer routing, OCR, the script router,
+page orientation, formulas, tables and image extraction are the same in both. The layout model,
+the reading order and the way regions become Markdown differ.
+
+| | `dfine` (default) | `v4` |
+|---|---|---|
+| Layout model | D-FINE from SoMark OXR-1.0: 19.3 million parameters, 960 x 960 letterboxed input | PP-DocLayoutV4: 34.3 million parameters, 800 x 800 stretched input (resized on the GPU with OpenCV's bicubic filter) |
+| Region classes | 12: text, title, caption, footnote, formula, table, picture, code, stamp, chemical structure, page header, page footer | 25: text, paragraph title, document title, abstract, algorithm, aside text, chart, table of contents, display formula, inline formula, formula number, figure title, footnote, image footnote, header, footer, header image, footer image, image, page number, reference, reference entry, seal, table, vertical text |
+| Region shape | A box | A box and its four corners; for tilted regions the corners decide which lines belong to the region |
+| Reading order | OrderNet orders the text lines and groups them into paragraphs, headings and lists | The model's reading-order heads order the regions; lines keep their order inside a region |
+| Markdown | Headings, paragraphs and lists from OrderNet's blocks | Headings from title regions, plus bold, larger or all-capital lines in text regions; heading levels from font size and section numbering; lists from bullets and numbers; table-of-contents rows; asides as quotes; references as a list; each display formula on one line with its number; inline formulas in OCR'd text read by the formula model |
+| Figures | Each picture region | Panels that touch, or rows and columns of similar panels, together with their short labels, become one figure, saved as one image with `--extract images`; header and footer logos are saved too |
+| GPU memory | Layout 454 MB, OrderNet 92 MB | Layout 434 MB |
+
+Both pipelines mark page headers, footers and page numbers as page furniture; `v4` also treats text
+standing in a side margin, such as arXiv's identifier stamp, as furniture. In the JSON, every region has `cls` (the layout model's own class), `pp` (its
+PP-DocLayout name) and `role` (what hyperparse does with it); with `v4` it also has `order`
+(its reading-order rank) and `poly` (its four corners). hyperparse's V4 matches the reference
+implementation in Transformers: on 1,651 OmniDocBench pages, 96.7% of the reference's regions
+are found with the same class at IoU >= 0.7, and their reading order agrees with Kendall tau
+0.9955.
+
+`HP_V4_INLINE` controls inline formulas with `v4`: `ocr` (default) puts the formula model's LaTeX
+only into OCR'd lines, because a text layer already holds the math as text; `all` puts it into
+every line; `0` turns it off.
+
+Which to use, from reading both outputs on born-digital, scanned and mixed documents: `v4` keeps
+document titles that `dfine` misses and gives better heading levels, lists and tables of contents,
+and it saves multi-panel figures whole. `dfine` finds page headers and footers more reliably and
+did better on a scanned title page; `v4` missed a cover photo and a logo that `dfine` found. With
+`v4`, a short bold line such as a signature name can become a heading.
 
 ### Table-cell detector
 
@@ -150,11 +187,11 @@ read worse: OmniParseBench 77.3 instead of 77.8 on hp's lines, and a mean charac
 
 | Value | Saves | In the Markdown |
 |---|---|---|
-| `images` | Pictures (photos, charts, diagrams), chemical structures and stamps | `![picture](doc_images/p3-picture-1.png)` at the picture's place in the reading order. Text inside the picture is left out of the surrounding prose. |
+| `images` | Pictures (photos, charts, diagrams), chemical structures and stamps; with `v4`, also header and footer logos, and multi-panel figures as one image | `![picture](doc_images/p3-picture-1.png)` at the picture's place in the reading order. Text inside the picture is left out of the surrounding prose. |
 | `tables` | Tables | `![table](doc_images/p5-table-1.png)` directly before the parsed HTML table. |
 | `formulas` | Display formulas | The LaTeX stays as it is. The image is saved but not linked. |
 | `all` | All three groups | As above. |
-| A class name, such as `code-block` or `title` | That layout class | The text stays as text. The image is saved but not linked. |
+| A class name, such as `code-block`, `title` or, with `v4`, `seal` | That layout class | The text stays as text. The image is saved but not linked. |
 
 Example:
 
@@ -183,8 +220,9 @@ hyperparse_server --port 8080
 | `GET /docs` | Full API documentation. |
 
 The PDF can be sent as the raw request body, as a multipart form field named `file`, or as base64
-in JSON. Parsing options are query parameters: `ocr`, `dpi`, `formulas`, `tables`, `order`,
-`markdown`, `format` and `extract`. With `extract`, each page's JSON lists its images with their
+in JSON. Parsing options are query parameters: `ocr`, `dpi`, `formulas`, `tables`, `table_model`,
+`order`, `markdown`, `format` and `extract`. The layout pipeline is chosen for the whole server
+with `--layout-model`. With `extract`, each page's JSON lists its images with their
 PNG data in base64. With `format=markdown`, the images are embedded in the Markdown as data URIs.
 
 Open the server in a browser (`/` or `/ui`) to use the web interface. You can drop in a PDF and
@@ -195,7 +233,7 @@ or download each of them. It also lets you switch the OCR model sizes on the run
 ## Performance
 
 All measurements were taken on an RTX 4050 Laptop GPU (6 GB) with TensorRT 11.5, 8 page workers
-and the default PP-OCRv6 tiny models, in November 2026.
+and the default PP-OCRv6 tiny models, in November 2026, with the default `dfine` layout pipeline.
 
 ### Throughput
 
@@ -419,13 +457,13 @@ score the same as the FP32 ones and run 1.4 to 2 times faster.
     |
     v
  GPU pipeline: TensorRT FP16 engines on CUDA streams                       GPU
-   D-FINE layout (two lanes)
+   D-FINE layout (two lanes), or PP-DocLayoutV4 layout and reading order (--layout-model v4)
    PP-OCRv6 text detection and recognition
    PP-FormulaNet-S formulas
     |
     v
- Assembly threads: LayoutNet tables, OrderNet reading order and blocks,
-   image crops, Markdown
+ Assembly threads: LayoutNet tables, reading order and blocks (OrderNet, or V4's
+   order), image crops, Markdown
     |
     v
  Per-page results, delivered as each page finishes

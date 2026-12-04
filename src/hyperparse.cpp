@@ -27,58 +27,79 @@ namespace fs = std::filesystem;
 
 constexpr const char *kUsage =
     "usage: hyperparse <in.pdf> [options]\n"
-    "       hyperparse --prepare-models [--models DIR] [--no-formula] [--no-tables] [--no-ordernet] [--ocr none]\n"
+    "       hyperparse --prepare-models [--models DIR] [--layout-model M] [--ocr-model M] [--no-formula]\n"
+    "                  [--no-tables] [--no-ordernet] [--no-scripts] [--ocr none]\n"
     "\n"
-    "Parses a PDF on the GPU into layout regions, text lines, formulas (LaTeX) and\n"
+    "Parses a PDF on the GPU into layout regions, text lines, tables, formulas (LaTeX) and\n"
     "Markdown. Results go to --out and/or --md; throughput stats go to stderr.\n"
     "\n"
     "Output:\n"
-    "  --out FILE             one JSON object per page (layout, lines, formulas, route)\n"
+    "  --out FILE             one JSON object per page (layout, lines, formulas, tables, order)\n"
     "  --md FILE              Markdown of the whole document\n"
+    "  --extract LIST         save layout regions as PNG, comma-separated: images (pictures,\n"
+    "                         charts, chemical structures, stamps; with v4 also header and\n"
+    "                         footer logos), tables, formulas, all, or class names (code-block,\n"
+    "                         title, seal, ...). Images are linked in the Markdown where they\n"
+    "                         stand, tables just before their table\n"
+    "  --extract-dir DIR      where the PNGs go (default: <md or out or pdf name>_images/)\n"
     "\n"
-    "Parsing:\n"
+    "Layout pipeline:\n"
+    "  --layout-model M       dfine (default): D-FINE layout (12 classes), OrderNet reading\n"
+    "                         order and paragraphs\n"
+    "                         v4: PP-DocLayoutV4 layout (25 classes) and its own reading order;\n"
+    "                         Markdown with heading levels, lists, contents rows, asides and\n"
+    "                         inline formulas in OCR'd text. OrderNet is not loaded\n"
+    "  --no-ordernet          dfine: reading order by XY-cut instead of OrderNet (v4: no effect)\n"
+    "\n"
+    "Text and OCR:\n"
     "  --ocr auto|all|none    auto: keep a usable text layer, OCR the rest (default)\n"
     "                         all: OCR every page; none: text layer + layout only\n"
     "  --dpi N                render DPI for pages that need OCR (150)\n"
-    "  --det-side N           text-detection input, longest side in pixels (1600, max 1600)\n"
-    "  --no-formula           skip formula recognition\n"
-    "  --no-tables            table cells from geometry instead of the LayoutNet model\n"
-    "  --tables-dpi N         text-only pages with tables render at N DPI for LayoutNet (150)\n"
-    "  --table-model M        auto (default): the table-cell detector for ruled tables,\n"
-    "                         LayoutNet for the others; cells: the cell detector only;\n"
-    "                         layoutnet: LayoutNet only\n"
-    "  --layout-model M       dfine (default): D-FINE layout, OrderNet reading order;\n"
-    "                         v4: PP-DocLayoutV4 (25 classes, its own reading order; no OrderNet)\n"
-    "  --no-ordernet          reading order by XY-cut instead of the OrderNet model\n"
-    "  --no-scripts           OCR lines in scripts PP-OCRv6 does not read (Cyrillic, Arabic,\n"
-    "                         Hebrew, Indic, Thai, Hangul, ...) keep its reading instead of\n"
-    "                         Indra OCR's (the script router)\n"
-    "  --extract LIST         save layout regions as PNG: images (pictures, charts, chemical\n"
-    "                         structures, stamps), tables, formulas, all, or class names\n"
-    "                         (code-block, title, ...); comma-separated. Images are linked in\n"
-    "                         the Markdown where they stand, tables just before their table\n"
-    "  --extract-dir DIR      where the PNGs go (default: <md or out or pdf name>_images/)\n"
-    "  --rec budget|bucket    text-recognition batching (budget)\n"
     "  --det-model M          PP-OCRv6 text detector: tiny (default) | small | medium\n"
     "  --rec-model M          PP-OCRv6 text recognizer: tiny (default) | small | medium\n"
     "  --ocr-model M          both of the above\n"
-    "  --small-text-model M   det + rec tier for pages of small print (most lines at most --small-text-pt\n"
-    "                         high): none | tiny | small | medium (medium)\n"
+    "  --det-side N           text-detection input, longest side in pixels (1600, max 1600)\n"
+    "  --small-text-model M   det + rec tier for pages of small print (most lines at most\n"
+    "                         --small-text-pt high): none | tiny | small | medium (medium)\n"
     "  --small-text-pt N      small-print line height, points (10.5)\n"
+    "  --rec budget|bucket    text-recognition batching (budget)\n"
+    "  --no-scripts           OCR lines in scripts PP-OCRv6 does not read (Cyrillic, Arabic,\n"
+    "                         Hebrew, Indic, Thai, Hangul, ...) keep its reading instead of\n"
+    "                         Indra OCR's (the script router)\n"
+    "\n"
+    "Tables and formulas:\n"
+    "  --table-model M        auto (default): the table-cell detector for ruled tables,\n"
+    "                         LayoutNet for the others; cells: the cell detector only;\n"
+    "                         layoutnet: LayoutNet only\n"
+    "  --no-tables            no table models (LayoutNet, cell detector): cells from the text\n"
+    "                         geometry\n"
+    "  --tables-dpi N         text-only pages with tables render at N DPI for LayoutNet (150)\n"
+    "  --no-formula           skip formula recognition (the model is not loaded)\n"
     "\n"
     "Engine:\n"
     "  --workers N            page-rendering worker processes (0 = auto)\n"
-    "  --assembly-threads N   threads assembling pages: LayoutNet, OrderNet, Markdown (3)\n"
-    "  --gpu-memory M         auto: leave out the formula model, then LayoutNet, when the\n"
-    "                         GPU's free memory is short (default); full: load everything\n"
+    "  --assembly-threads N   threads assembling pages: tables, reading order, Markdown (3)\n"
+    "  --gpu-memory M         auto (default): when the GPU's free memory is short at load,\n"
+    "                         leave out the small-print tier, then the formula model, then\n"
+    "                         the table models; full: load everything\n"
     "  --no-warmup            skip the warm-up; stats then include the cold start\n"
     "\n"
     "Models:\n"
-    "  --models DIR           TensorRT plans + dictionaries, or the ONNX to build them\n"
-    "                         from (env HP_MODELS). Default: logxdx/hyperparse-models\n"
-    "                         from the Hugging Face cache (downloaded if missing), with\n"
+    "  --models DIR           TensorRT plans + dictionaries, or the ONNX to build them from.\n"
+    "                         Default: logxdx/hyperparse-models from the Hugging Face cache\n"
+    "                         (only the files its manifest lists, downloaded if missing), with\n"
     "                         engines built on first use into ~/.cache/hyperparse\n"
-    "  --prepare-models       download/build the models, print their folder, exit\n"
+    "  --prepare-models       download/build the models these options need (one layout model:\n"
+    "                         run it again with --layout-model v4 for the other), print their\n"
+    "                         folder, exit\n"
+    "\n"
+    "Environment:\n"
+    "  HP_MODELS              as --models\n"
+    "  HP_CACHE_DIR           engine cache (default ~/.cache/hyperparse)\n"
+    "  HP_MODEL_REVISION      revision of the models repo (main)\n"
+    "  HF_HUB_CACHE, HF_TOKEN Hugging Face cache and token; HF_HUB_OFFLINE=1: never download\n"
+    "  HP_V4_INLINE           v4 inline formulas: ocr (default; OCR'd lines only, a text layer\n"
+    "                         already has the math as text), all, 0 (off)\n"
     "\n"
     "  -h, --help             show this help\n";
 
@@ -172,7 +193,7 @@ Args parse_args(int argc, char **argv) {
   return a;
 }
 
-void print_stats(const hp::ParseStats &s, int assembly_threads) {
+void print_stats(const hp::ParseStats &s, int assembly_threads, const char *order_model) {
   const int n = std::max(1, s.pages - s.failed);
   const int ocr_pages = s.routes[hp::kPartial] + s.routes[hp::kFullOcr];
   auto per_ocr = [&](double v) { return ocr_pages ? v / ocr_pages : 0.0; };
@@ -186,7 +207,7 @@ void print_stats(const hp::ParseStats &s, int assembly_threads) {
                "  region-only det on %d partial pages (mean canvas %.2f MP); %d text-layer boxes recognised without det\n"
                "  formulas: %d recognised in %d batches, %.1f ms each on the formula thread (%d decode step launches)\n"
                "  tables: %d pages with Table regions, %d tables (%d from the cell detector), %.1f ms per page on the assembly threads\n"
-               "  reading order: OrderNet on %d pages, %.1f ms per page on the assembly threads (with Markdown)\n"
+               "  reading order: %s on %d pages, %.1f ms per page on the assembly threads (with Markdown)\n"
                "  scripts: %d OCR lines classified, %d read by Indra OCR, %d replaced, %d stray-CJK lines read again; %.1f ms per OCR page; small print: %d pages\n"
                "  bound: GPU thread waited %.0f ms for renders (%.0f%% of wall); formula thread busy %.0f ms (%.0f%%); "
                "%d assembly threads busy %.0f ms (%.0f%% of their time); drain after the GPU thread %.0f ms\n",
@@ -197,7 +218,7 @@ void print_stats(const hp::ParseStats &s, int assembly_threads) {
                s.region_det_pages, s.region_det_pages ? s.region_det_canvas_px / s.region_det_pages / 1e6 : 0.0,
                s.direct_rec_boxes, s.formulas, s.formula_batches, s.formulas ? s.formula_ms / s.formulas : 0.0,
                s.formula_steps, s.table_pages, s.model_tables, s.cell_tables, s.table_pages ? s.table_ms / s.table_pages : 0.0,
-               s.order_pages, s.order_pages ? s.order_ms / s.order_pages : 0.0, s.script_lines, s.script_reads,
+               order_model, s.order_pages, s.order_pages ? s.order_ms / s.order_pages : 0.0, s.script_lines, s.script_reads,
                s.script_replaced, s.stray_cjk_lines, per_ocr(s.script_ms), s.small_print_pages, s.render_wait_ms,
                100 * s.render_wait_ms / std::max(parse_ms, 1e-3), s.formula_busy_ms,
                100 * s.formula_busy_ms / std::max(parse_ms, 1e-3), assembly_threads, s.assembly_busy_ms,
@@ -280,7 +301,8 @@ int main(int argc, char **argv) try {
     for (int p = 0; p < stats.pages; ++p)
       md << "<!-- page " << p + 1 << " -->\n\n" << (p < static_cast<int>(md_pages.size()) ? md_pages[p] : "") << "\n\n";
   }
-  print_stats(stats, engine.config().assembly_threads);
+  print_stats(stats, engine.config().assembly_threads,
+              engine.config().models.layout == "v4" ? "PP-DocLayoutV4" : "OrderNet");
   return 0;
 } catch (const std::exception &e) {
   std::fprintf(stderr, "error: %s\n", e.what());
