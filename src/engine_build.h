@@ -83,7 +83,7 @@ inline std::string rec_keys(const std::string &t) { return t == "tiny" ? "keys_t
 // D-FINE layout, built with an all-FP16 backbone (PlanSpec::fp16_scopes).
 inline constexpr const char *kLayoutPlan = "dfine_960_fp16bb.plan";
 // PP-DocLayoutV4, the V4 pipeline's layout engine (layout_v4.h; ModelConfig::layout == "v4"): 800 x 800 stretched
-// input. Built only when chosen; local_only until its ONNX is in the models repo (a --models dir holds it).
+// input. Downloaded and built only when chosen.
 inline constexpr const char *kLayoutV4Onnx = "layout_v4_800.onnx";
 inline constexpr const char *kLayoutV4Plan = "layout_v4_800.plan";
 inline constexpr int kLayoutV4Size = 800;
