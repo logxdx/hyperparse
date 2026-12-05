@@ -3,8 +3,9 @@
 // Models: --models DIR (or env HP_MODELS), else the Hugging Face cache plus
 // engines built on first use (model_store.h); --prepare-models only does that.
 //
-// The engine is warmed up before the timed parse (unless --no-warmup), so the
-// reported pages/s is steady-state throughput; --no-warmup shows the cold start.
+// The models load on demand during the parse (the first pages pay the load), which is about 0.5 s
+// faster per run than warming up first; --warmup loads and warms them before the timed parse, so the
+// reported pages/s is steady-state throughput.
 
 #include <clocale>
 #include <cstdio>
@@ -82,7 +83,9 @@ constexpr const char *kUsage =
     "  --gpu-memory M         auto (default): when the GPU's free memory is short at load,\n"
     "                         leave out the small-print tier, then the formula model, then\n"
     "                         the table models; full: load everything\n"
-    "  --no-warmup            skip the warm-up; stats then include the cold start\n"
+    "  --warmup               load and warm up the models before the timed parse, so the\n"
+    "                         pages/s is steady-state throughput (default: they load during\n"
+    "                         the parse, about 0.5 s faster per run; --no-warmup is that)\n"
     "\n"
     "Models:\n"
     "  --models DIR           TensorRT plans + dictionaries, or the ONNX to build them from.\n"
@@ -114,7 +117,7 @@ struct Args {
   std::string pdf, out, md, extract_dir;
   hp::EngineConfig engine;
   hp::ParseOptions parse;
-  bool warmup = true;
+  bool warmup = false;
   bool prepare_only = false;
 };
 
@@ -159,6 +162,7 @@ Args parse_args(int argc, char **argv) {
     }
     else if (k == "--extract") a.parse.extract = hp::parse_extract(next());
     else if (k == "--extract-dir") a.extract_dir = next();
+    else if (k == "--warmup") a.warmup = true;
     else if (k == "--no-warmup") a.warmup = false;
     else if (k == "--prepare-models") a.prepare_only = true;
     else if (k == "--ocr-model" || k == "--det-model" || k == "--rec-model") {
@@ -240,11 +244,14 @@ int main(int argc, char **argv) try {
   const std::vector<uint8_t> pdf((std::istreambuf_iterator<char>(f)), {});
 
   hp::Engine engine(a.engine);  // forks the page workers first
-  if (a.warmup) {
-    engine.warmup();
+  auto model_info = [&] {
     const auto life = engine.lifecycle();
-    std::fprintf(stderr, "models loaded in %.0f ms, warm-up %.0f ms; %d page workers\n", life.last_load_ms,
-                 life.last_warmup_ms, engine.config().workers);
+    if (a.warmup)
+      std::fprintf(stderr, "models loaded in %.0f ms, warm-up %.0f ms; %d page workers\n", life.last_load_ms,
+                   life.last_warmup_ms, engine.config().workers);
+    else
+      std::fprintf(stderr, "models loaded in %.0f ms during the parse (no warm-up); %d page workers\n",
+                   life.last_load_ms, engine.config().workers);
     const hp::GpuMemoryPlan &g = life.memory;
     std::string left;
     for (const std::string &x : g.left_out) left += (left.empty() ? "; left out: " : ", ") + x;
@@ -256,6 +263,10 @@ int main(int argc, char **argv) try {
                  "order %.0f, warm-up %.0f\n",
                  m.layout_mib, m.det_mib, m.rec_mib, m.orient_mib, m.formula_mib, m.tables_mib, m.order_mib,
                  m.warmup_mib);
+  };
+  if (a.warmup) {
+    engine.warmup();
+    model_info();
   }
 
   // Extracted regions: PNG files in one folder; the Markdown links them relative to the .md file.
@@ -291,6 +302,7 @@ int main(int argc, char **argv) try {
     }
     if (out.is_open()) out << hp::page_to_json(p, false).dump() << '\n';
   });
+  if (!a.warmup) model_info();
   if (a.parse.extract) std::fprintf(stderr, "%d images extracted to %s\n", n_images, ext_dir.c_str());
   if (!a.md.empty()) {
     std::ofstream md(a.md);

@@ -317,7 +317,8 @@ The stages overlap: page workers, the GPU thread and the assembly threads run at
 | Tables (LayoutNet) | Assembly threads | 8 to 24 ms per page with a table |
 | Reading order and Markdown (OrderNet) | Assembly threads | 0.9 to 3.2 ms per page |
 
-Loading the models from the engine cache takes 1.0 to 1.1 seconds, plus 0.2 seconds of warm-up.
+Loading the models from the engine cache takes 1.0 to 1.1 seconds, plus 0.2 seconds of warm-up. The command line skips the warm-up unless given `--warmup` (the first pages pay it instead, about
+0.5 s less per run); the server warms up before it listens unless given `--no-warmup`.
 
 ## Accuracy
 
