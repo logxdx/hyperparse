@@ -697,7 +697,9 @@ std::vector<MathSpan> page_math(void *fpdf_page, void *fpdf_textpage, bool keep_
   std::unordered_map<std::pair<FPDF_FONT, uint32_t>, std::optional<char32_t>, PairHash> names;
   std::vector<RawChar> chars;
   chars.reserve(n);
+  int skip = -1;  // the low half of a surrogate pair, taken with its high half
   for (int i = 0; i < n; ++i) {
+    if (i == skip) continue;
     if (FPDFText_IsGenerated(tp, i) == 1) continue;
     FPDF_PAGEOBJECT obj = FPDFText_GetTextObject(tp, i);
     if (obj && FPDFTextObj_GetTextRenderMode(obj) == FPDF_TEXTRENDERMODE_INVISIBLE) continue;
@@ -743,6 +745,16 @@ std::vector<MathSpan> page_math(void *fpdf_page, void *fpdf_textpage, bool keep_
         text = utf8_to_u32(*d)[0];
     RawChar rc;
     rc.index = i;
+    // Not LiteParse: pdfium gives a char above U+FFFF (the math letters 𝑥 𝛼 𝐱 of OpenType math fonts) as a
+    // UTF-16 surrogate pair in two char slots; the glyph is the pair, and owns both slots.
+    if (!text && unicode >= 0xD800 && unicode <= 0xDBFF && i + 1 < n) {
+      const uint32_t lo = FPDFText_GetUnicode(tp, i + 1);
+      if (lo >= 0xDC00 && lo <= 0xDFFF) {
+        text = static_cast<char32_t>(0x10000 + ((unicode - 0xD800) << 10) + (lo - 0xDC00));
+        rc.index2 = i + 1;
+        skip = i + 1;
+      }
+    }
     if (text) {
       rc.value = *text;
     } else if (map_error || unicode < 0x20) {
@@ -779,7 +791,7 @@ std::vector<MathSpan> page_math(void *fpdf_page, void *fpdf_textpage, bool keep_
   if (!spans) return {};
   std::vector<MathSpan> emitted;
   for (const auto &s : *spans)
-    if (has_structure(s.tex)) emitted.push_back(s);
+    if (emit_span(s.tex)) emitted.push_back(s);
   if (all_spans) {
     mark_display(*spans, emitted, chars);
     return std::move(*spans);

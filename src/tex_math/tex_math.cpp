@@ -3,6 +3,8 @@
 // prototype's traps.
 
 #include <algorithm>
+#include <cctype>
+#include <cstdlib>
 #include <limits>
 #include <unordered_map>
 #include <utility>
@@ -188,6 +190,70 @@ std::string family(std::string_view font_name) {
   return up;
 }
 
+// OpenType math fonts: one font for all of a formula's glyphs, each with real Unicode (𝑥, ∑, ⟨). Not LiteParse.
+bool is_unicode_math_family_impl(std::string_view fam) {
+  std::string a;  // letters and digits only: "NEWCMMATH-BOOK" -> "NEWCMMATHBOOK"
+  for (char c : fam)
+    if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) a += c;
+  auto ends = [&](std::string_view x) { return a.size() >= x.size() && std::string_view(a).substr(a.size() - x.size()) == x; };
+  auto starts = [&](std::string_view x) { return std::string_view(a).substr(0, x.size()) == x; };
+  // LatinModernMath, STIXTwoMath, XITSMath, CambriaMath, TeXGyre*Math, LibertinusMath, FiraMath, NotoSansMath,
+  // GaramondMath, AsanaMath, NewCMMath-Book / -Bold, DejaVuMathTeXGyre; KaTeX_* / MathJax_* (web pages printed to PDF).
+  return ends("MATH") || ends("MATHBOOK") || ends("MATHBOLD") || starts("DEJAVUMATHTEXGYRE") || starts("KATEX") ||
+         starts("MATHJAX");
+}
+
+// Unicode math alphanumerics (U+1D400..U+1D7FF and their Letterlike holes): the plain letter or digit, the TeX
+// role of its alphabet (Bb / Frak / Cal are written by tex_char already) and, for the others, the LaTeX alphabet
+// command (empty for math italic).
+struct MathAlnum {
+  char32_t c;
+  Role role;
+  std::string_view wrap;
+};
+std::optional<MathAlnum> math_alnum(char32_t u) {
+  static constexpr struct { char32_t u; Role role; char32_t base; } kHoles[] = {
+      {0x210E, Role::Mi, 'h'},   {0x212C, Role::Cal, 'B'},  {0x2130, Role::Cal, 'E'},  {0x2131, Role::Cal, 'F'},
+      {0x210B, Role::Cal, 'H'},  {0x2110, Role::Cal, 'I'},  {0x2112, Role::Cal, 'L'},  {0x2133, Role::Cal, 'M'},
+      {0x211B, Role::Cal, 'R'},  {0x212F, Role::Cal, 'e'},  {0x210A, Role::Cal, 'g'},  {0x2134, Role::Cal, 'o'},
+      {0x212D, Role::Frak, 'C'}, {0x210C, Role::Frak, 'H'}, {0x2111, Role::Frak, 'I'}, {0x211C, Role::Frak, 'R'},
+      {0x2128, Role::Frak, 'Z'}};
+  for (const auto &h : kHoles)
+    if (u == h.u) return MathAlnum{h.base, h.role, ""};
+  if (u < 0x1D400 || u > 0x1D7FF) return std::nullopt;
+  if (u <= 0x1D6A3) {  // 13 Latin alphabets of 52 letters
+    static constexpr struct { Role role; std::string_view wrap; } kLatin[13] = {
+        {Role::Mi, "mathbf"},  {Role::Mi, ""},       {Role::Mi, "boldsymbol"}, {Role::Cal, ""},     {Role::Cal, ""},
+        {Role::Frak, ""},      {Role::Bb, ""},       {Role::Frak, ""},         {Role::Mi, "mathsf"}, {Role::Mi, "mathsf"},
+        {Role::Mi, "mathsf"},  {Role::Mi, "mathsf"}, {Role::Mi, "mathtt"}};
+    const uint32_t k = u - 0x1D400, a = k / 52, i = k % 52;
+    return MathAlnum{i < 26 ? char32_t('A' + i) : char32_t('a' + (i - 26)), kLatin[a].role, kLatin[a].wrap};
+  }
+  if (u == 0x1D6A4) return MathAlnum{U'ı', Role::Mi, ""};
+  if (u == 0x1D6A5) return MathAlnum{U'ȷ', Role::Mi, ""};
+  if (u >= 0x1D6A8 && u <= 0x1D7C9) {  // 5 Greek alphabets of 58: bold, italic, bold italic, sans bold, sans bold italic
+    const uint32_t k = u - 0x1D6A8, a = k / 58, i = k % 58;
+    char32_t c;
+    if (i < 17) c = 0x391 + i;
+    else if (i == 17) c = 0x3F4;
+    else if (i < 25) c = 0x3A3 + (i - 18);
+    else if (i == 25) c = 0x2207;
+    else if (i < 51) c = 0x3B1 + (i - 26);
+    else {
+      static constexpr char32_t kTail[7] = {0x2202, 0x3F5, 0x3D1, 0x3F0, 0x3D5, 0x3F1, 0x3D6};
+      c = kTail[i - 51];
+    }
+    return MathAlnum{c, Role::Mi, a == 1 ? std::string_view() : std::string_view("boldsymbol")};
+  }
+  if (u >= 0x1D7CE) {  // 5 digit sets of 10: bold, double-struck, sans, sans bold, monospace
+    static constexpr struct { Role role; std::string_view wrap; } kDigit[5] = {
+        {Role::Mi, "mathbf"}, {Role::Mi, "mathbb"}, {Role::Mi, "mathsf"}, {Role::Mi, "mathsf"}, {Role::Mi, "mathtt"}};
+    const uint32_t k = u - 0x1D7CE;
+    return MathAlnum{char32_t('0' + k % 10), kDigit[k / 10].role, kDigit[k / 10].wrap};
+  }
+  return std::nullopt;
+}
+
 bool text_fam(std::string_view f) { return f == "CMR" || f == "CMBX" || f == "CMSL" || f == "CMTI"; }
 
 constexpr std::string_view OPERATORS[35] = {
@@ -260,14 +326,16 @@ bool is_ascii_upper(std::string_view t) {
 std::vector<G> glyphs(const std::vector<RawChar> &chars, float page_h) {
   std::vector<G> out;
   out.reserve(chars.size());
-  struct Fam { std::string fam; Role role; Enc enc; };
+  struct Fam { std::string fam; Role role; Enc enc; bool uni; };
   std::unordered_map<const std::string *, Fam> fam_cache;
   for (const RawChar &c : chars) {
     auto it = fam_cache.find(c.font_name);
     if (it == fam_cache.end()) {
       std::string fam = family(*c.font_name);
-      const auto [r, e] = font_info(fam);
-      it = fam_cache.emplace(c.font_name, Fam{std::move(fam), r, e}).first;
+      auto [r, e] = font_info(fam);
+      const bool uni = r == Role::None && is_unicode_math_family_impl(fam);
+      if (uni) r = Role::Mi;
+      it = fam_cache.emplace(c.font_name, Fam{std::move(fam), r, e, uni}).first;
     }
     const Fam &fi = it->second;
     // Note: pdfium flags glyphs it could not map; only those are read through
@@ -295,6 +363,16 @@ std::vector<G> glyphs(const std::vector<RawChar> &chars, float page_h) {
     if (t.empty()) continue;
     Role role = fi.role;
     if (role == Role::None && text_fam(fi.fam) && greek(t)) role = Role::Mi;  // upright capital Greek is set in the roman font
+    bool uni = fi.uni;
+    std::string wrap;
+    if (!c.is_code)
+      if (const auto ma = math_alnum(c.value)) {  // 𝑥 -> x, 𝐱 -> \mathbf{x}, 𝔤 -> \mathfrak{g}
+        t.clear();
+        append_utf8(t, ma->c);
+        role = ma->role;
+        wrap = std::string(ma->wrap);
+        uni = true;
+      }
     const float base = page_h - c.origin_y;
     // Note: the ink box, not an em box. TeX sets \hat{x}'s accent on x's own
     // baseline, so only ink tells the accent sits above; a radical's ink top is
@@ -311,6 +389,8 @@ std::vector<G> glyphs(const std::vector<RawChar> &chars, float page_h) {
     G g;
     g.t = std::move(t);
     g.role = role;
+    g.wrap = std::move(wrap);
+    g.uni = uni;
     g.enc = fi.enc;
     g.fam = fi.fam;
     g.size = c.size;
@@ -322,6 +402,7 @@ std::vector<G> glyphs(const std::vector<RawChar> &chars, float page_h) {
     g.loose_top = c.loose_top;
     g.loose_bottom = c.loose_bottom;
     g.src = {c.index};
+    if (c.index2 >= 0) g.src.push_back(c.index2);
     out.push_back(std::move(g));
   }
   return out;
@@ -434,6 +515,12 @@ std::vector<Idx> lines(std::vector<G> &all, const Idx &live) {
   return out;
 }
 
+// A lone combining mark (U+0300..U+036F, U+20D0..U+20FF).
+bool combining(std::string_view t) {
+  const auto u = utf8_to_u32(t);
+  return u.size() == 1 && ((u[0] >= 0x300 && u[0] <= 0x36F) || (u[0] >= 0x20D0 && u[0] <= 0x20FF));
+}
+
 const char *accent_name(std::string_view t) {
   if (t == "ˆ" || t == "^") return "hat";
   if (t == "˜" || t == "~") return "tilde";
@@ -445,6 +532,17 @@ const char *accent_name(std::string_view t) {
   if (t == "ˇ") return "check";
   if (t == "˘") return "breve";
   if (t == "⃗") return "vec";
+  // Combining marks: OpenType math fonts draw accents as U+0300 block glyphs (not LiteParse).
+  if (t == "̂") return "hat";
+  if (t == "̃") return "tilde";
+  if (t == "̄" || t == "̅") return "bar";
+  if (t == "̇") return "dot";
+  if (t == "̈") return "ddot";
+  if (t == "́") return "acute";
+  if (t == "̀") return "grave";
+  if (t == "̌") return "check";
+  if (t == "̆") return "breve";
+  if (t == "⃗") return "vec";
   return nullptr;
 }
 
@@ -453,7 +551,7 @@ std::optional<std::string> accent_of(const G &g) {
   constexpr auto kAcc = "\0ACC:"sv;
   if (starts_with(g.t, kAcc)) return std::string(g.t.substr(kAcc.size()));
   if (g.role == Role::None || g.role == Role::Mi) {
-    if (const char *a = accent_name(g.t); a && (g.role == Role::None || contains_sub("˜¯˙¨ˆ⃗", g.t)))
+    if (const char *a = accent_name(g.t); a && (g.role == Role::None || contains_sub("˜¯˙¨ˆ⃗", g.t) || combining(g.t)))
       return std::string(a);
   }
   return std::nullopt;
@@ -470,6 +568,11 @@ std::string cmd_space(std::string_view s) {
 std::string tex_char_inner(const G &g) {
   const std::string_view t = g.t;
   if (!t.empty() && t[0] == PRE) return cmd_space(t.substr(1));
+  if (!g.wrap.empty()) {
+    G plain = g;
+    plain.wrap.clear();
+    return "\\" + g.wrap + "{" + std::string(trim(tex_char_inner(plain))) + "}";
+  }
   if (text_fam(g.fam))
     if (const auto *n = greek(t)) return "\\" + std::string(*n) + " ";
   if (g.role == Role::Bb && is_alpha(t)) return R"(\mathbb{)" + to_upper(t) + "}";
@@ -627,7 +730,21 @@ std::vector<Idx> spans_in_line(const std::vector<G> &all, const Idx &ln) {
     }
   }
   if (!cur.empty()) out.push_back(std::move(cur));
-  for (auto &sp : out) trim_unmatched_brackets(all, sp);
+  for (auto &sp : out) {
+    trim_unmatched_brackets(all, sp);
+    if (structure_only()) continue;
+    // Not LiteParse: a text-font hyphen ending a span joins math to a word ("$k$-algebra", "$G$-module").
+    // Sentence punctuation at a span's edges stays text: "Here $M(k)=6k$", "sec $\theta$." (a cmmi full stop too).
+    auto edge = [&](int x, bool lead) {
+      const std::string &t = all[x].t;
+      return t == "," || t == ";" || (!lead && (t == "." || t == ":")) || (all[x].role == Role::None && t == "-" && !lead);
+    };
+    while (!sp.empty() && edge(sp.back(), false)) sp.pop_back();
+    size_t lead = 0;
+    while (lead < sp.size() && edge(sp[lead], true)) ++lead;
+    sp.erase(sp.begin(), sp.begin() + static_cast<long>(lead));
+  }
+  std::erase_if(out, [](const Idx &s) { return s.empty(); });
   std::erase_if(out, [&](const Idx &s) {
     const bool any = std::any_of(s.begin(), s.end(), [&](int x) { return all[x].role != Role::None; });
     return !(any || s.size() > 1);
@@ -828,9 +945,21 @@ std::string build(const std::vector<G> &all, const Idx &gs, float base, float si
   return tidy(trim(out));
 }
 
+bool is_unicode_math_family(std::string_view fam) { return is_unicode_math_family_impl(fam); }
+
+bool structure_only() {
+  static const bool on = [] {
+    const char *e = std::getenv("HP_TEX_MATH");
+    return e && std::string_view(e) == "structure";
+  }();
+  return on;
+}
+
 bool is_tex_math_font(std::string_view font_name) {
-  const auto [role, enc] = font_info(family(font_name));
-  return enc != Enc::None || role == Role::Bb || role == Role::Frak || role == Role::Cal || role == Role::Scr;
+  const std::string fam = family(font_name);
+  const auto [role, enc] = font_info(fam);
+  return enc != Enc::None || role == Role::Bb || role == Role::Frak || role == Role::Cal || role == Role::Scr ||
+         (role == Role::None && is_unicode_math_family_impl(fam));
 }
 
 std::optional<std::vector<MathSpan>> page_math(const std::vector<RawChar> &chars, const std::vector<Rule> &rules,
@@ -839,8 +968,10 @@ std::optional<std::vector<MathSpan>> page_math(const std::vector<RawChar> &chars
   // Note: only pages set by TeX (a math font in a TeX encoding, or an AMS /
   // Euler / rsfs font) get math: Word's Symbol font and table rules elsewhere
   // would otherwise read as math.
+  // Not LiteParse: an OpenType math font, or Unicode math letters, mark a page the same way.
   const bool tex_page = std::any_of(all.begin(), all.end(), [](const G &g) {
-    return g.enc != Enc::None || g.role == Role::Bb || g.role == Role::Frak || g.role == Role::Cal || g.role == Role::Scr;
+    return g.enc != Enc::None || g.role == Role::Bb || g.role == Role::Frak || g.role == Role::Cal ||
+           g.role == Role::Scr || g.uni;
   });
   if (!tex_page) return std::nullopt;
   Idx live(all.size());
@@ -894,6 +1025,53 @@ bool has_structure(const std::string &tex) {
   if (tex.find_first_of("_^") != std::string::npos) return true;
   for (auto m : MARKS)
     if (tex.find(m) != std::string::npos) return true;
+  return false;
+}
+
+bool emit_span(const std::string &tex) {
+  if (has_structure(tex)) return true;
+  if (detail::structure_only()) return false;
+  // Unmapped glyphs (a font whose ToUnicode is wrong reads "B:“Bpc,rq") stay text.
+  for (unsigned char c : tex)
+    if (c >= 0x80) return false;
+  // A fragment of a construct that was not rebuilt (a matrix's "(0", a split "\}\subset") stays text.
+  int round = 0, square = 0, curly = 0;
+  for (size_t i = 0; i < tex.size(); ++i) {
+    const char c = tex[i];
+    if (c == '\\' && i + 1 < tex.size() && (tex[i + 1] == '{' || tex[i + 1] == '}')) {
+      curly += tex[i + 1] == '{' ? 1 : -1;
+      ++i;
+    } else if (c == '(' || c == '[') {
+      ++(c == '(' ? round : square);
+    } else if (c == ')' || c == ']') {
+      --(c == ')' ? round : square);
+    }
+  }
+  // Half-open intervals ([0, \infty)) pair any opener with any closer.
+  if (round + square != 0 || curly != 0) return false;
+  // Something to name: a variable letter or a Greek letter. Punctuation, bullets, a QED box or number-only
+  // cells ("0.11 \pm 0.02", "5\times 10") stay text.
+  static const std::unordered_map<std::string_view, int> kNamed = [] {
+    std::unordered_map<std::string_view, int> m;
+    for (std::string_view g : {"alpha", "beta", "gamma", "delta", "epsilon", "varepsilon", "zeta", "eta", "theta",
+                               "vartheta", "iota", "kappa", "lambda", "mu", "nu", "xi", "pi", "varpi", "rho", "varrho",
+                               "sigma", "varsigma", "tau", "upsilon", "phi", "varphi", "chi", "psi", "omega", "Gamma",
+                               "Delta", "Theta", "Lambda", "Xi", "Pi", "Sigma", "Upsilon", "Phi", "Psi", "Omega", "ell",
+                               "partial", "nabla", "imath", "jmath", "hbar"})
+      m.emplace(g, 1);
+    return m;
+  }();
+  for (size_t i = 0; i < tex.size(); ++i) {
+    const char c = tex[i];
+    if (c == '\\') {
+      size_t j = i + 1;
+      while (j < tex.size() && std::isalpha(static_cast<unsigned char>(tex[j]))) ++j;
+      if (kNamed.count(std::string_view(tex).substr(i + 1, j - i - 1))) return true;
+      i = j > i + 1 ? j - 1 : i + 1;
+    } else if (std::isalpha(static_cast<unsigned char>(c))) {
+      return true;
+    }
+  }
   return false;
 }
 

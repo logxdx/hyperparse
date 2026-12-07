@@ -27,6 +27,7 @@ std::optional<std::string_view> decode(Enc enc, uint32_t code);
 // (y down); origin_y is the baseline.
 struct RawChar {
   int index = 0;
+  int index2 = -1;  // the low surrogate's char index when the glyph is a UTF-16 surrogate pair
   // What pdfium reported: a clean Unicode char, or (is_code) no Unicode for the
   // glyph (pdfium's map error): the raw char code.
   bool is_code = false;
@@ -60,6 +61,8 @@ struct G {
   float size = 0, base = 0, x0 = 0, x1 = 0, top = 0, bottom = 0;
   float loose_top = 0, loose_bottom = 0;  // font box, for the span's item box
   std::string pre, post;                  // accent commands opened before / closed after this glyph
+  std::string wrap;                       // math alphabet of a Unicode math letter ("mathbf"), or empty
+  bool uni = false;                       // from an OpenType (Unicode) math font, or a Unicode math letter
   std::vector<int> src;                   // source char indices (several for a folded structure)
   float cx() const { return (x0 + x1) / 2.0f; }
 };
@@ -85,6 +88,11 @@ float max_size(const std::vector<G> &gs, const Idx &idx);
 bool is_alpha(std::string_view t);  // non-empty, every char Unicode Alphabetic (Rust char::is_alphabetic)
 bool is_operator(std::string_view w);
 bool is_tex_math_font(std::string_view font_name);
+// OpenType math fonts (XeLaTeX / LuaLaTeX unicode-math, Typst, Word's Cambria Math, KaTeX / MathJax web fonts):
+// every glyph is math and carries real Unicode. `fam` as family() returns it.
+bool is_unicode_math_family(std::string_view fam);
+// HP_TEX_MATH=structure: LiteParse's spans and emit rule (parity runs), without hp's edge trims and wider emit.
+bool structure_only();
 
 Idx attach_accents(std::vector<G> &all, const Idx &sp);
 std::string build(const std::vector<G> &all, const Idx &gs, float base, float size);

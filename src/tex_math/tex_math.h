@@ -11,9 +11,13 @@
 // rules). Thresholds and behaviour are LiteParse's; comments marked "Note:"
 // carry its traps.
 //
-// Only TeX pages get math: a page needs a TeX-encoded math font (or an AMS /
-// Euler / rsfs alphabet) before anything is emitted, and that font check runs
-// first, so other pages cost one pass over pdfium's text objects.
+// Only math-typeset pages get math: a page needs a TeX-encoded math font (or an
+// AMS / Euler / rsfs alphabet), or (not LiteParse) an OpenType math font
+// (XeLaTeX / LuaLaTeX unicode-math, Typst, Word's Cambria Math, KaTeX / MathJax)
+// or Unicode math letters (𝑥, 𝐱, 𝔤; read back to x, \mathbf{x}, \mathfrak{g})
+// before anything is emitted, and that font check runs first, so other pages
+// cost one pass over pdfium's text objects. Parity with LiteParse holds under
+// HP_TEX_MATH=structure on TeX-encoded pages (see emit_span).
 
 #include <string>
 #include <vector>
@@ -49,7 +53,13 @@ struct MathSpan {
 std::vector<MathSpan> page_math(void *fpdf_page, void *fpdf_textpage, bool keep_clipped_text = false,
                                 bool all_spans = false);
 
-// LiteParse MathSpan::has_structure: whether a span is emitted.
+// LiteParse MathSpan::has_structure: scripts, fractions, roots, accents or a math alphabet.
 bool has_structure(const std::string &tex);
+
+// Whether page_math emits a span. LiteParse emits only spans with structure, which leaves "for all α ∈ Φ" and
+// "N ≤ G" as Unicode text; hp emits every span that names something (a variable or Greek letter), except
+// fragments (unbalanced brackets), unmapped glyphs and number-only cells ("0.11 ± 0.02").
+// HP_TEX_MATH=structure restores LiteParse's rule.
+bool emit_span(const std::string &tex);
 
 }  // namespace hp::tex
