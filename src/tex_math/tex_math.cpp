@@ -302,7 +302,20 @@ const std::string_view *symbol(std::string_view t) {
       {"", ")"}, {"", "]"}, {"", R"(\})"}, {"", ""}, {"", ""}, {"", ""},
       {"", ""}, {"", ""}, {"", ""}, {"", ""}, {"", ""}, {"", ""},
       {"", ""}, {"", ""}, {"", ""}, {"", ""}, {"", ""}, {"", ""},
-      {"⋆", R"(\star)"}, {"⋄", R"(\diamond)"}, {"□", R"(\square)"}, {"△", R"(\triangle)"}};
+      {"⋆", R"(\star)"}, {"⋄", R"(\diamond)"}, {"□", R"(\square)"}, {"△", R"(\triangle)"},
+      // Not LiteParse: relations / arrows seen raw inside spans on arXiv papers.
+      {"≲", R"(\lesssim)"}, {"≳", R"(\gtrsim)"}, {"≅", R"(\cong)"}, {"≍", R"(\asymp)"}, {"≐", R"(\doteq)"},
+      {"∣", R"(\mid)"}, {"∤", R"(\nmid)"}, {"⋮", R"(\vdots)"}, {"⋱", R"(\ddots)"}, {"↑", R"(\uparrow)"},
+      {"↓", R"(\downarrow)"}, {"⇝", R"(\rightsquigarrow)"}, {"⊔", R"(\sqcup)"}, {"⊓", R"(\sqcap)"},
+      {"⊎", R"(\uplus)"}, {"∠", R"(\angle)"}, {"ℏ", R"(\hbar)"}, {"⊲", R"(\lhd)"}, {"⊳", R"(\rhd)"},
+      {"⊙", R"(\odot)"}, {"⊖", R"(\ominus)"}, {"⊘", R"(\oslash)"}, {"∘", R"(\circ)"}, {"⟂", R"(\perp)"},
+      {"⊨", R"(\models)"}, {"⊣", R"(\dashv)"}, {"⟵", R"(\longleftarrow)"}, {"⟷", R"(\longleftrightarrow)"},
+      {"⇕", R"(\Updownarrow)"}, {"↕", R"(\updownarrow)"}, {"≪", R"(\ll)"}, {"⋘", R"(\lll)"}, {"⋙", R"(\ggg)"},
+      {"∁", R"(\complement)"}, {"∄", R"(\nexists)"}, {"⊈", R"(\nsubseteq)"}, {"⊉", R"(\nsupseteq)"},
+      {"≰", R"(\nleq)"}, {"≱", R"(\ngeq)"}, {"≮", R"(\nless)"}, {"≯", R"(\ngtr)"}, {"⊊", R"(\subsetneq)"},
+      {"⊋", R"(\supsetneq)"}, {"∔", R"(\dotplus)"}, {"⋉", R"(\ltimes)"}, {"⋊", R"(\rtimes)"},
+      {"⨁", R"(\bigoplus)"}, {"⨂", R"(\bigotimes)"}, {"⋃", R"(\bigcup)"}, {"⋂", R"(\bigcap)"},
+      {"⋁", R"(\bigvee)"}, {"⋀", R"(\bigwedge)"}, {"∐", R"(\coprod)"}, {"∬", R"(\iint)"}, {"∭", R"(\iiint)"}};
   const auto it = m.find(t);
   return it == m.end() ? nullptr : &it->second;
 }
@@ -472,6 +485,7 @@ std::vector<Idx> lines(std::vector<G> &all, const Idx &live) {
     }
   }
   std::erase_if(bases, [](const Base &b) { return b.gs.empty(); });
+  Idx orphans;  // small glyphs no body line holds
   for (int g : live) {
     if (all[g].size >= 0.85f * body || all[g].role == Role::Ex) continue;
     const float xc = all[g].cx();
@@ -485,7 +499,17 @@ std::vector<Idx> lines(std::vector<G> &all, const Idx &live) {
       if (best < 0 || std::abs(gb - b.y) < std::abs(gb - bases[best].y)) best = (int)k;
     }
     if (best >= 0) bases[best].gs.push_back(g);
-    else bases.push_back(Base{gb, all[g].size, {g}});
+    else if (structure_only()) bases.push_back(Base{gb, all[g].size, {g}});
+    else orphans.push_back(g);
+  }
+  // Not LiteParse: small glyphs on no body line (a footnote set at 9 pt in an 11 pt paper, a \small table) are
+  // lines of their own with their own scripts; LiteParse made each of them a one-glyph line, so footnote math fell
+  // apart ("$p$1, $p$$N$ ∈"). They are grouped with the same rules, measured against their own body size.
+  std::vector<Idx> small_rows;
+  if (orphans.size() == live.size()) {
+    for (int g : orphans) bases.push_back(Base{all[g].base, all[g].size, {g}});
+  } else if (!orphans.empty()) {
+    small_rows = lines(all, orphans);
   }
   // Note: then split each row at wide gaps nothing fills: the gutter between two columns.
   std::vector<std::pair<float, Idx>> split;
@@ -501,6 +525,12 @@ std::vector<Idx> lines(std::vector<G> &all, const Idx &live) {
       right = std::max(right, all[g].x1);
     }
     split.emplace_back(b.y, std::move(cur));
+  }
+  for (Idx &r : small_rows) {
+    int big = r[0];
+    for (int g : r)
+      if (all[g].size > all[big].size) big = g;
+    split.emplace_back(all[big].base, std::move(r));
   }
   std::stable_sort(split.begin(), split.end(), [&](const auto &a, const auto &b) {
     if (total_key(a.first) != total_key(b.first)) return total_less(b.first, a.first);
@@ -575,6 +605,9 @@ std::string tex_char_inner(const G &g) {
   }
   if (text_fam(g.fam))
     if (const auto *n = greek(t)) return "\\" + std::string(*n) + " ";
+  // Not LiteParse (which wrote a bold vector as a plain letter): a roman-bold letter in math is \mathbf.
+  if (!structure_only() && g.role == Role::None && (g.fam == "CMBX" || g.fam == "CMB") && is_alpha(t))
+    return R"(\mathbf{)" + std::string(t) + "}";
   if (g.role == Role::Bb && is_alpha(t)) return R"(\mathbb{)" + to_upper(t) + "}";
   if (g.role == Role::Frak && is_alpha(t)) return R"(\mathfrak{)" + std::string(t) + "}";
   if (g.role == Role::Scr && is_alpha(t)) return R"(\mathscr{)" + std::string(t) + "}";
@@ -695,15 +728,28 @@ std::vector<Idx> spans_in_line(const std::vector<G> &all, const Idx &ln) {
       math[k2] = any;
     }
   }
+  // Not LiteParse: a bold letter standing alone (no bold letter set tight on either side) is a vector even when
+  // only a bracket separates it from math: h(𝐲) -> 1.
+  auto lone_bold = [&](size_t k) {
+    const G &x = g(k);
+    if (structure_only() || !(x.fam == "CMBX" || x.fam == "CMB") || !is_alpha(x.t)) return false;
+    auto word = [&](size_t m) { return (g(m).fam == "CMBX" || g(m).fam == "CMB") && is_alpha(g(m).t); };
+    const bool l = k > 0 && word(k - 1) && x.x0 - g(k - 1).x1 < 0.15f * x.size;
+    const bool r = k + 1 < n && word(k + 1) && g(k + 1).x0 - x.x1 < 0.15f * x.size;
+    return !l && !r;
+  };
   // Grow over text-font digits / punctuation adjacent to math, both directions, until stable.
   bool changed = true;
   while (changed) {
     changed = false;
     for (size_t k2 = 0; k2 < n; ++k2) {
-      if (math[k2] || !in_text_math_ok(g(k2).t)) continue;
+      if (math[k2] || !(in_text_math_ok(g(k2).t) || lone_bold(k2))) continue;
       const float sz = g(k2).size;
       const bool left = k2 > 0 && math[k2 - 1] && g(k2).x0 - g(k2 - 1).x1 < 0.6f * sz;
-      const bool right = k2 + 1 < n && math[k2 + 1] && g(k2 + 1).x0 - g(k2).x1 < 0.6f * sz;
+      // Not LiteParse: a comma joins the math after it only across a math thin space (1/6 em), not a word space:
+      // "By (4), $\theta'$" keeps "(4)," as text.
+      const bool word_punct = !structure_only() && contains_sub(",;", g(k2).t);
+      const bool right = k2 + 1 < n && math[k2 + 1] && g(k2 + 1).x0 - g(k2).x1 < (word_punct ? 0.3f : 0.6f) * sz;
       if (left || right) {
         // Note: a sentence's full stop or comma after math stays text.
         if (contains_sub(".,;:", g(k2).t) && !right) continue;
@@ -1057,7 +1103,7 @@ bool emit_span(const std::string &tex) {
                                "vartheta", "iota", "kappa", "lambda", "mu", "nu", "xi", "pi", "varpi", "rho", "varrho",
                                "sigma", "varsigma", "tau", "upsilon", "phi", "varphi", "chi", "psi", "omega", "Gamma",
                                "Delta", "Theta", "Lambda", "Xi", "Pi", "Sigma", "Upsilon", "Phi", "Psi", "Omega", "ell",
-                               "partial", "nabla", "imath", "jmath", "hbar"})
+                               "partial", "nabla", "imath", "jmath", "hbar", "infty"})
       m.emplace(g, 1);
     return m;
   }();
