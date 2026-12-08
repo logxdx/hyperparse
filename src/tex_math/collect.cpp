@@ -791,7 +791,8 @@ std::vector<MathSpan> page_math(void *fpdf_page, void *fpdf_textpage, bool keep_
   if (!spans) return {};
   std::vector<MathSpan> emitted;
   for (const auto &s : *spans)
-    if (emit_span(s.tex)) emitted.push_back(s);
+    // A suspect span (a lying symbol font) only keeps LiteParse's rule: emitted when structured, as before.
+    if (has_structure(s.tex) || (emit_span(s.tex) && !s.suspect)) emitted.push_back(s);
   if (all_spans) {
     mark_display(*spans, emitted, chars);
     return std::move(*spans);

@@ -708,7 +708,15 @@ std::vector<Idx> spans_in_line(const std::vector<G> &all, const Idx &ln) {
       const bool near = (i > 0 && math[i - 1]) || (j < n && math[j]);
       const float em = g(i).size;
       const bool tight_l = i > 0 && math[i - 1] && g(i).x0 - g(i - 1).x1 < 0.2f * em;
-      const bool tight_r = j < n && g(j).x0 - g(j - 1).x1 < 0.12f * em && (math[j] || g(j).t == "(");
+      // Not LiteParse: a word starting a sentence (". The|", the bar hanging from a display above) is no function.
+      const bool sentence_start = !structure_only() && i > 0 && g(i - 1).t == ".";
+      // Not LiteParse: a cmex glyph the OMX table reads (FP\int, ds\Big]) can follow a word; a raw piece it does not
+      // read, the tips of a horizontal brace drawn across words (\underbrace{...}_{\text{corresponding}}), cannot.
+      auto takes_arg = [&](size_t m) {
+        return structure_only() || g(m).role != Role::Ex || (!g(m).t.empty() && g(m).t[0] == PRE);
+      };
+      const bool tight_r = j < n && g(j).x0 - g(j - 1).x1 < 0.12f * em && ((math[j] && takes_arg(j)) || g(j).t == "(") &&
+                           !sentence_start;
       // Note: a bold letter against math is a vector (\mathbf{x}); a word set
       // tight against a bracket or math is a function name (Hom(A, B)).
       const bool bold_letter = j - i == 1 && (g(i).fam == "CMBX" || g(i).fam == "CMB") && (tight_l || tight_r);
@@ -739,6 +747,9 @@ std::vector<Idx> spans_in_line(const std::vector<G> &all, const Idx &ln) {
     return !l && !r;
   };
   // Grow over text-font digits / punctuation adjacent to math, both directions, until stable.
+  // Not LiteParse: punctuation that joined only for the math on its right ("By (4), $\theta'$") passes nothing on
+  // to its left, so "(4)" stays text; the edge trim then leaves the comma in the sentence.
+  std::vector<char> weak(n, 0);
   bool changed = true;
   while (changed) {
     changed = false;
@@ -746,14 +757,12 @@ std::vector<Idx> spans_in_line(const std::vector<G> &all, const Idx &ln) {
       if (math[k2] || !(in_text_math_ok(g(k2).t) || lone_bold(k2))) continue;
       const float sz = g(k2).size;
       const bool left = k2 > 0 && math[k2 - 1] && g(k2).x0 - g(k2 - 1).x1 < 0.6f * sz;
-      // Not LiteParse: a comma joins the math after it only across a math thin space (1/6 em), not a word space:
-      // "By (4), $\theta'$" keeps "(4)," as text.
-      const bool word_punct = !structure_only() && contains_sub(",;", g(k2).t);
-      const bool right = k2 + 1 < n && math[k2 + 1] && g(k2 + 1).x0 - g(k2).x1 < (word_punct ? 0.3f : 0.6f) * sz;
+      const bool right = k2 + 1 < n && math[k2 + 1] && !weak[k2 + 1] && g(k2 + 1).x0 - g(k2).x1 < 0.6f * sz;
       if (left || right) {
         // Note: a sentence's full stop or comma after math stays text.
         if (contains_sub(".,;:", g(k2).t) && !right) continue;
         math[k2] = true;
+        weak[k2] = !structure_only() && !left && contains_sub(".,;:", g(k2).t);
         changed = true;
       }
     }
@@ -1050,6 +1059,11 @@ std::optional<std::vector<MathSpan>> page_math(const std::vector<RawChar> &chars
       s.top = top;
       s.bottom = bottom;
       s.size = big;
+      // A letter from a symbol font with no TeX encoding is a lying ToUnicode (stmary's ⟦ ⟧ read "J" "K").
+      for (int x : kept)
+        if ((all[x].role == Role::Sy || all[x].role == Role::Ex) && all[x].enc == Enc::None && all[x].t.size() == 1 &&
+            std::isalpha(static_cast<unsigned char>(all[x].t[0])))
+          s.suspect = true;
       res.push_back(std::move(s));
     }
   }

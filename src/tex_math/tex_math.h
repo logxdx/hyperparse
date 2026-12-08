@@ -37,6 +37,10 @@ struct MathSpan {
   // nothing but math glyphs sits on the span's line within 2 em on either side,
   // i.e. the formula stands on its own line (display math). Informational.
   bool display = false;
+  // Not LiteParse: the span holds a letter from a symbol font with no TeX encoding (a ToUnicode that lies, e.g.
+  // stmary's brackets as "J" "K"). Emitted only under LiteParse's rule (has_structure), as before; otherwise the
+  // text layer's garbled-text check sends the glyphs to OCR.
+  bool suspect = false;
 };
 
 // Math spans LiteParse would emit on this page (tex_math::page_math filtered by
