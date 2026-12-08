@@ -339,7 +339,7 @@ bool is_ascii_upper(std::string_view t) {
 std::vector<G> glyphs(const std::vector<RawChar> &chars, float page_h) {
   std::vector<G> out;
   out.reserve(chars.size());
-  struct Fam { std::string fam; Role role; Enc enc; bool uni; };
+  struct Fam { std::string fam; Role role; Enc enc; bool uni, itl, borrow; };
   std::unordered_map<const std::string *, Fam> fam_cache;
   for (const RawChar &c : chars) {
     auto it = fam_cache.find(c.font_name);
@@ -348,7 +348,12 @@ std::vector<G> glyphs(const std::vector<RawChar> &chars, float page_h) {
       auto [r, e] = font_info(fam);
       const bool uni = r == Role::None && is_unicode_math_family_impl(fam);
       if (uni) r = Role::Mi;
-      it = fam_cache.emplace(c.font_name, Fam{std::move(fam), r, e, uni}).first;
+      // Not LiteParse: mathptmx / mathpazo / Symbol-based math set letters in the text italic (Times-Italic,
+      // NimbusRomNo9L-ReguItal, URWPalladioL-Ital) and Greek / operators in a Symbol font or PazoMath.
+      const bool itl = r == Role::None && (contains_sub(fam, "ITAL") || contains_sub(fam, "OBLIQUE"));
+      const bool borrow = starts_with(fam, "STANDARDSYML") || fam == "SYMBOL" || fam == "SYMBOLMT" ||
+                          starts_with(fam, "PAZOMATH") || fam == "RPSYR" || fam == "PSYR";
+      it = fam_cache.emplace(c.font_name, Fam{std::move(fam), r, e, uni, itl, borrow}).first;
     }
     const Fam &fi = it->second;
     // Note: pdfium flags glyphs it could not map; only those are read through
@@ -404,6 +409,8 @@ std::vector<G> glyphs(const std::vector<RawChar> &chars, float page_h) {
     g.role = role;
     g.wrap = std::move(wrap);
     g.uni = uni;
+    g.itl = fi.itl;
+    g.borrow = fi.borrow;
     g.enc = fi.enc;
     g.fam = fi.fam;
     g.size = c.size;
@@ -658,7 +665,7 @@ void trim_unmatched_brackets(const std::vector<G> &all, Idx &sp) {
 
 // Runs of math glyphs in a line, extended over text-font digits / punctuation /
 // operator names that sit between or next to math glyphs.
-std::vector<Idx> spans_in_line(const std::vector<G> &all, const Idx &ln) {
+std::vector<Idx> spans_in_line(const std::vector<G> &all, const Idx &ln, bool borrowed_italic) {
   const size_t n = ln.size();
   if (n == 0) return {};
   auto g = [&](size_t k) -> const G & { return all[ln[k]]; };
@@ -669,6 +676,34 @@ std::vector<Idx> spans_in_line(const std::vector<G> &all, const Idx &ln) {
     math[k] = g(k).role != Role::None || g(k).size < 0.85f * body;
     any_role |= g(k).role != Role::None;
   }
+  // Not LiteParse: on a page whose math borrows the text italic (mathptmx, mathpazo), a lone italic letter is a
+  // variable unless it belongs to an italic phrase (*a priori*); two or three italic letters set tight against a
+  // math glyph are too (ds\Big]). Longer italic runs are words.
+  if (borrowed_italic) {
+    // Body-size letters only: a script (the i of q_i) is no letter of a word.
+    auto letter = [&](size_t m) {
+      return g(m).itl && g(m).size >= 0.85f * body && g(m).t.size() == 1 && std::isalpha(static_cast<unsigned char>(g(m).t[0]));
+    };
+    size_t i = 0;
+    while (i < n) {
+      if (!letter(i)) { ++i; continue; }
+      size_t j = i + 1;
+      while (j < n && letter(j) && g(j).x0 - g(j - 1).x1 < 0.15f * g(j).size) ++j;
+      const float em = g(i).size;
+      // The nearest glyph on either side across a word space: an italic letter there makes this a phrase.
+      const bool phrase = (i > 0 && letter(i - 1)) || (j < n && letter(j));
+      const bool tight_math = (i > 0 && g(i - 1).role != Role::None && g(i).x0 - g(i - 1).x1 < 0.15f * em) ||
+                              (j < n && g(j).role != Role::None && g(j).x0 - g(j - 1).x1 < 0.15f * em);
+      // In an italic theorem statement a lone letter next to math is still a variable ("For each x ∈ H").
+      const bool near_math = (i > 0 && g(i - 1).role != Role::None && g(i).x0 - g(i - 1).x1 < 0.6f * em) ||
+                             (j < n && g(j).role != Role::None && g(j).x0 - g(j - 1).x1 < 0.6f * em);
+      if ((j - i == 1 && (!phrase || near_math)) || (j - i <= 3 && tight_math)) {
+        for (size_t m = i; m < j; ++m) math[m] = true;
+        any_role = true;
+      }
+      i = j;
+    }
+  }
   // Note: a small text-font glyph is a script only when the line also has math-font glyphs.
   if (!any_role) return {};
   // Note: a raised small run set tight after a text-font word or sentence
@@ -677,7 +712,9 @@ std::vector<Idx> spans_in_line(const std::vector<G> &all, const Idx &ln) {
   size_t k = 1;
   while (k < n) {
     const G &prev = g(k - 1);
-    const bool after_text = prev.role == Role::None && prev.size >= 0.85f * body &&
+    // Not LiteParse: a borrowed-italic variable already marked math is no word (M^{\ast}).
+    const bool after_text = prev.role == Role::None && !(borrowed_italic && prev.itl && math[k - 1]) &&
+                            prev.size >= 0.85f * body &&
                             (is_alpha(prev.t) || contains_sub(".,;:", prev.t)) && g(k).x0 - prev.x1 < 0.3f * prev.size;
     auto raised = [&](size_t m) { return g(m).size < 0.85f * body && g(m).base > prev.base + 0.2f * prev.size; };
     if (!(after_text && raised(k) && is_marker(g(k).t, true))) {
@@ -802,7 +839,9 @@ std::vector<Idx> spans_in_line(const std::vector<G> &all, const Idx &ln) {
   std::erase_if(out, [](const Idx &s) { return s.empty(); });
   std::erase_if(out, [&](const Idx &s) {
     const bool any = std::any_of(s.begin(), s.end(), [&](int x) { return all[x].role != Role::None; });
-    return !(any || s.size() > 1);
+    // Not LiteParse: a borrowed-italic variable stands alone as math ("by $M$").
+    const bool var = borrowed_italic && s.size() == 1 && all[s[0]].itl;
+    return !(any || var || s.size() > 1);
   });
   return out;
 }
@@ -1032,9 +1071,30 @@ std::optional<std::vector<MathSpan>> page_math(const std::vector<RawChar> &chars
   Idx live(all.size());
   for (size_t k = 0; k < all.size(); ++k) live[k] = (int)k;
   live = fold(all, std::move(live), rules, page_h);
+  const std::vector<Idx> page_lines = lines(all, live);
+  // Math in the text italic: a Symbol / PazoMath font beside text-italic letters (mathptmx, mathpazo), or (any
+  // package, e.g. txfonts with Times-Italic letters) three or more lone italic letters set next to math glyphs.
+  bool borrowed_italic = false;
+  if (!structure_only() && std::any_of(all.begin(), all.end(), [](const G &g) { return g.itl; })) {
+    borrowed_italic = std::any_of(all.begin(), all.end(), [](const G &g) { return g.borrow; });
+    int beside_math = 0;
+    for (const Idx &ln : page_lines) {
+      if (borrowed_italic) break;
+      const float body = max_size(all, ln);
+      for (size_t k = 0; k < ln.size(); ++k) {
+        const G &x = all[ln[k]];
+        if (!x.itl || x.size < 0.85f * body || x.t.size() != 1 || !std::isalpha(static_cast<unsigned char>(x.t[0]))) continue;
+        auto lone_side = [&](size_t m) { return !(all[ln[m]].itl && std::isalpha(static_cast<unsigned char>(all[ln[m]].t[0]))); };
+        const bool lone = (k == 0 || lone_side(k - 1)) && (k + 1 == ln.size() || lone_side(k + 1));
+        const bool beside = (k > 0 && all[ln[k - 1]].role != Role::None && x.x0 - all[ln[k - 1]].x1 < 0.6f * x.size) ||
+                            (k + 1 < ln.size() && all[ln[k + 1]].role != Role::None && all[ln[k + 1]].x0 - x.x1 < 0.6f * x.size);
+        if (lone && beside && ++beside_math >= 3) { borrowed_italic = true; break; }
+      }
+    }
+  }
   std::vector<MathSpan> res;
-  for (const Idx &ln : lines(all, live)) {
-    for (const Idx &sp : spans_in_line(all, ln)) {
+  for (const Idx &ln : page_lines) {
+    for (const Idx &sp : spans_in_line(all, ln, borrowed_italic)) {
       const Idx kept = attach_accents(all, sp);
       if (kept.empty()) continue;
       const float big = max_size(all, kept);

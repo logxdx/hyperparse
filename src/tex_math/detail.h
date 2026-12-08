@@ -63,6 +63,8 @@ struct G {
   std::string pre, post;                  // accent commands opened before / closed after this glyph
   std::string wrap;                       // math alphabet of a Unicode math letter ("mathbf"), or empty
   bool uni = false;                       // from an OpenType (Unicode) math font, or a Unicode math letter
+  bool itl = false;                       // from a text italic font (Times / Palatino Italic): mathptmx's letters
+  bool borrow = false;                    // a font of the packages that set math letters in the text italic
   std::vector<int> src;                   // source char indices (several for a folded structure)
   float cx() const { return (x0 + x1) / 2.0f; }
 };
