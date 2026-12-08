@@ -46,6 +46,22 @@ int main() {
   l.styles = {{0, 17, hp::kStyleUnderline | hp::kStyleBold}};
   check("styled_markdown underline+bold", hp::styled_markdown(l), "<u>**plain bold italic**</u>");
 
+  // A literal dollar is escaped ("\$") everywhere but in math runs and code.
+  hp::PageLine d{"costs $2.00 today", 0, 0, 1, 1};
+  check("dollar, no styles", hp::styled_markdown(d), "costs \\$2.00 today");
+  d.text = "is $x=1$ at $5";
+  d.styles = {{3, 8, hp::kStyleMath}};
+  check("dollar beside math", hp::styled_markdown(d), "is $x=1$ at \\$5");
+  d.text = "run echo $HOME now";
+  d.styles = {{4, 14, hp::kStyleMono}};
+  check("dollar in code", hp::styled_markdown(d), "run `echo $HOME` now");
+  d.text = "already \\$3 and $4";
+  d.styles = {};
+  check("dollar already escaped", hp::styled_markdown(d), "already \\$3 and \\$4");
+  d.text = "Total $x$ paid $3";
+  d.styles = {{0, 5, hp::kStyleBold}, {6, 9, hp::kStyleMath}};
+  check("dollar with bold and math", hp::styled_markdown(d), "**Total** $x$ paid \\$3");
+
   if (failures) std::fprintf(stderr, "%d failure(s)\n", failures);
   else std::printf("style_md_test: ok\n");
   return failures ? 1 : 0;

@@ -5,6 +5,7 @@
 #include <optional>
 
 #include "table_fix.h"
+#include "text_layer.h"  // kStyleMath
 
 namespace hp {
 namespace {
@@ -130,6 +131,17 @@ std::string table_markdown(std::vector<PageLine> spans, const GridOptions &opt) 
                              [](const PageLine &s) { return trim(s.text).empty() || height(s) <= 0; }),
               spans.end());
   if (spans.size() < 4) return "";
+  // A literal dollar in a cell ("$1,000") is "\$" for Markdown, as in prose (style_md.cpp); a math item's are not.
+  for (PageLine &s : spans) {
+    const bool math = std::any_of(s.styles.begin(), s.styles.end(), [](const StyleRun &r) { return r.style & kStyleMath; });
+    if (math || s.text.find('$') == std::string::npos) continue;
+    std::string o;
+    for (size_t i = 0; i < s.text.size(); ++i) {
+      if (s.text[i] == '$' && (i == 0 || s.text[i - 1] != '\\')) o += '\\';
+      o += s.text[i];
+    }
+    s.text = std::move(o);
+  }
   std::vector<float> hs;
   for (const auto &s : spans) hs.push_back(height(s));
   const float h = median(hs);

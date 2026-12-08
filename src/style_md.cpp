@@ -44,13 +44,26 @@ std::string apply_style(std::string inner, uint16_t s) {
 struct Piece {
   size_t b, e;    // byte range in the line's text, trimmed
   uint16_t style;  // StyleBit set; 0 = plain (also for math: never wrapped)
+  bool math = false;
 };
+
+// A literal dollar sign in text ("costs $2.00") is "\$": Markdown math renderers pair any two "$" into a
+// formula. An already escaped one stays as it is.
+std::string escape_dollars(std::string_view s) {
+  std::string o;
+  o.reserve(s.size());
+  for (size_t i = 0; i < s.size(); ++i) {
+    if (s[i] == '$' && (i == 0 || s[i - 1] != '\\')) o += '\\';
+    o += s[i];
+  }
+  return o;
+}
 
 }  // namespace
 
 std::string styled_markdown(const PageLine &line) {
   const std::string &t = line.text;
-  if (line.styles.empty()) return t;
+  if (line.styles.empty()) return escape_dollars(t);
   std::vector<StyleRun> runs = line.styles;
   std::sort(runs.begin(), runs.end(), [](const StyleRun &a, const StyleRun &b) { return a.b < b.b; });
   // The line as pieces: styled runs and the plain text between them, each trimmed, empties dropped.
@@ -59,7 +72,7 @@ std::string styled_markdown(const PageLine &line) {
     b = std::min(b, t.size()), e = std::min(e, t.size());
     while (b < e && is_ws(t[b])) ++b;
     while (e > b && is_ws(t[e - 1])) --e;
-    if (b < e) pieces.push_back({b, e, static_cast<uint16_t>((s & kStyleMath) ? 0 : s)});
+    if (b < e) pieces.push_back({b, e, static_cast<uint16_t>((s & kStyleMath) ? 0 : s), (s & kStyleMath) != 0});
   };
   size_t pos = 0;
   for (const StyleRun &r : runs) {
@@ -69,17 +82,31 @@ std::string styled_markdown(const PageLine &line) {
     pos = r.e;
   }
   if (pos < t.size()) add(pos, t.size(), 0);
-  if (pieces.empty()) return t;
+  if (pieces.empty()) return escape_dollars(t);
+  // Pieces i..j-1 as one text, the page's spacing between them kept; "$" escaped outside math and code.
+  auto body_of = [&](size_t i, size_t j) {
+    std::string s;
+    for (size_t k = i; k < j; ++k) {
+      if (k > i) s.append(t, pieces[k - 1].e, pieces[k].b - pieces[k - 1].e);
+      const std::string_view p(t.data() + pieces[k].b, pieces[k].e - pieces[k].b);
+      s += pieces[k].math || (pieces[k].style & kStyleMono) ? std::string(p) : escape_dollars(p);
+    }
+    return s;
+  };
   const bool uniform = std::all_of(pieces.begin(), pieces.end(), [&](const Piece &p) { return p.style == pieces[0].style; });
   if (uniform) {
-    if (!pieces[0].style) return t;
-    return apply_style(std::string(trim(t)), pieces[0].style);
+    if (!pieces[0].style) {
+      // Keep the line's own leading / trailing space, as before.
+      const size_t lead = pieces.front().b, tail = pieces.back().e;
+      return t.substr(0, lead) + body_of(0, pieces.size()) + t.substr(tail);
+    }
+    return apply_style(body_of(0, pieces.size()), pieces[0].style);
   }
   std::string out;
   for (size_t i = 0; i < pieces.size();) {
     size_t j = i + 1;
     while (j < pieces.size() && pieces[j].style == pieces[i].style) ++j;
-    const std::string body(t, pieces[i].b, pieces[j - 1].e - pieces[i].b);
+    const std::string body = body_of(i, j);
     // a space only where the page has one: a style that changes inside a word ("Taha" + raised
     // "1", "**Note**" + ":") abuts its neighbour
     if (!out.empty() && i > 0 && pieces[i].b > pieces[i - 1].e) out += ' ';

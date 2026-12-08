@@ -10,6 +10,7 @@
 #include "core/layout/layout_types.h"
 #include "core/markdown/markdown_export.h"
 #include "style_md.h"
+#include "text_layer.h"  // kStyleMath
 #include "table_fix.h"
 #include "table_grid.h"
 #include "tablenet/text.h"
@@ -156,6 +157,8 @@ void splice_inline_formulas(std::vector<PageLine> &lines, const std::vector<Layo
         if (r.e <= it->a) st.push_back(r);
         else if (r.b >= it->b) r.b = static_cast<uint32_t>(r.b + delta), r.e = static_cast<uint32_t>(r.e + delta), st.push_back(r);
       }
+      // The formula is a math run: its $ delimiters are not escaped as currency (style_md.h).
+      st.push_back({static_cast<uint32_t>(it->a), static_cast<uint32_t>(it->a + rep.size()), kStyleMath});
       ln.styles = std::move(st);
     }
   }
