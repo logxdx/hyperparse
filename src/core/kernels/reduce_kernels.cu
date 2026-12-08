@@ -141,7 +141,7 @@ void argmax_logits_kernel(const __half *__restrict__ logits, int *__restrict__ o
     if (v > a.m) {
       a.s = a.s * __expf(a.m - v) + 1.f;
       a.m = v;
-    } else {
+    } else if (a.m != -INFINITY) {  // a.m == -inf here means v == -inf too: exp(-inf - -inf) would be NaN; it adds 0
       a.s += __expf(v - a.m);
     }
     if ((!class_ok || class_ok[c]) && v > a.bv) {  // ascending c: strict > keeps the lowest index
