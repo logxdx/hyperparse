@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-#include "dfine_layout.h"
+#include "layout_class.h"  // LayoutBox (no CUDA / TensorRT: the CPU build compiles this file too)
 #include "tablenet/decode.h"
 
 namespace hp::on {

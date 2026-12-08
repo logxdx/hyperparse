@@ -7,6 +7,11 @@ libraries they need. `hyperparse` and `hyperparse_server` are symlinked onto
 your `PATH`. Models come from the Hugging Face cache, and TensorRT engines are
 built on first use.
 
+Without an NVIDIA GPU, `-DHP_CPU_ONLY=ON` builds only `hyperparse_cpu`, which
+reads born-digital PDFs from their text layer and needs neither CUDA, TensorRT
+nor models; the rest of this file does not apply to it. See "CPU build" in the
+README.
+
 ## Requirements
 
 - Linux, x86_64 or aarch64

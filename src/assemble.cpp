@@ -13,7 +13,9 @@
 #include "table_fix.h"
 #include "table_grid.h"
 #include "tablenet/text.h"
-#include "ordernet/page.h"
+#ifndef HP_CPU_ONLY
+#include "ordernet/page.h"  // OrderNet (TensorRT): not in the CPU build, which always takes the XY-cut path
+#endif
 #include "core/pipeline/pipeline_result.h"
 #include "core/pipeline/reading_order_util.h"
 
@@ -632,6 +634,7 @@ AssembledPage assemble_page(int page_index, int w, int h, const std::vector<Layo
   }
   // OrderNet: reading order and blocks over the page's lines (ordernet/page.h). Without it, or on a
   // page it cannot take (under 2 or over 2048 lines), XY-cut over the regions and the region renderer.
+#ifndef HP_CPU_ONLY
   if (ordernet) {
     std::vector<std::pair<int, std::string>> image_md, table_md;
     for (const ImageLink &l : images)
@@ -646,6 +649,10 @@ AssembledPage assemble_page(int page_index, int w, int h, const std::vector<Layo
       return page;
     }
   }
+#else
+  (void)ordernet;
+  (void)stream;
+#endif
   hp::core::markdown::MarkdownOptions mo;
   if (v4) {
     // V4's reading order: regions by their key (its order heads; a stray line group after its nearest region), each

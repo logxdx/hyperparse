@@ -256,6 +256,13 @@ std::optional<MathAlnum> math_alnum(char32_t u) {
 
 bool text_fam(std::string_view f) { return f == "CMR" || f == "CMBX" || f == "CMSL" || f == "CMTI"; }
 
+// A roman-bold text font: \mathbf letters (CMBX, LMRoman10-Bold, NimbusRomNo9L-Medi). LiteParse knew CMBX / CMB only.
+bool bold_fam(std::string_view f) {
+  if (f == "CMBX" || f == "CMB") return true;
+  if (structure_only()) return false;
+  return starts_with(f, "CMBX") || contains_sub(f, "BOLD") || contains_sub(f, "MEDI") || contains_sub(f, "-BD");
+}
+
 constexpr std::string_view OPERATORS[35] = {
     "sin",  "cos",  "tan",  "log",    "ln",     "exp",    "max",    "min",    "arg", "lim", "det", "tr",
     "sup",  "inf",  "ker",  "dim",    "deg",    "mod",    "sgn",    "sinh",   "cosh", "tanh", "arcsin",
@@ -613,7 +620,7 @@ std::string tex_char_inner(const G &g) {
   if (text_fam(g.fam))
     if (const auto *n = greek(t)) return "\\" + std::string(*n) + " ";
   // Not LiteParse (which wrote a bold vector as a plain letter): a roman-bold letter in math is \mathbf.
-  if (!structure_only() && g.role == Role::None && (g.fam == "CMBX" || g.fam == "CMB") && is_alpha(t))
+  if (!structure_only() && g.role == Role::None && bold_fam(g.fam) && is_alpha(t))
     return R"(\mathbf{)" + std::string(t) + "}";
   if (g.role == Role::Bb && is_alpha(t)) return R"(\mathbb{)" + to_upper(t) + "}";
   if (g.role == Role::Frak && is_alpha(t)) return R"(\mathfrak{)" + std::string(t) + "}";
@@ -756,7 +763,7 @@ std::vector<Idx> spans_in_line(const std::vector<G> &all, const Idx &ln, bool bo
                            !sentence_start;
       // Note: a bold letter against math is a vector (\mathbf{x}); a word set
       // tight against a bracket or math is a function name (Hom(A, B)).
-      const bool bold_letter = j - i == 1 && (g(i).fam == "CMBX" || g(i).fam == "CMB") && (tight_l || tight_r);
+      const bool bold_letter = j - i == 1 && bold_fam(g(i).fam) && (tight_l || tight_r);
       if ((is_operator(word) && near) || bold_letter || (j - i >= 2 && tight_r && near))
         for (size_t m = i; m < j; ++m) math[m] = true;
       i = j;
@@ -777,8 +784,8 @@ std::vector<Idx> spans_in_line(const std::vector<G> &all, const Idx &ln, bool bo
   // only a bracket separates it from math: h(𝐲) -> 1.
   auto lone_bold = [&](size_t k) {
     const G &x = g(k);
-    if (structure_only() || !(x.fam == "CMBX" || x.fam == "CMB") || !is_alpha(x.t)) return false;
-    auto word = [&](size_t m) { return (g(m).fam == "CMBX" || g(m).fam == "CMB") && is_alpha(g(m).t); };
+    if (structure_only() || !bold_fam(x.fam) || !is_alpha(x.t)) return false;
+    auto word = [&](size_t m) { return bold_fam(g(m).fam) && is_alpha(g(m).t); };
     const bool l = k > 0 && word(k - 1) && x.x0 - g(k - 1).x1 < 0.15f * x.size;
     const bool r = k + 1 < n && word(k + 1) && g(k + 1).x0 - x.x1 < 0.15f * x.size;
     return !l && !r;
@@ -833,7 +840,9 @@ std::vector<Idx> spans_in_line(const std::vector<G> &all, const Idx &ln, bool bo
     };
     while (!sp.empty() && edge(sp.back(), false)) sp.pop_back();
     size_t lead = 0;
-    while (lead < sp.size() && edge(sp[lead], true)) ++lead;
+    // A leading colon is the sentence's ("distribution: $y^{Q}$ is"), unless it opens := .
+    auto lead_colon = [&](size_t m) { return all[sp[m]].t == ":" && !(m + 1 < sp.size() && all[sp[m + 1]].t == "="); };
+    while (lead < sp.size() && (edge(sp[lead], true) || lead_colon(lead))) ++lead;
     sp.erase(sp.begin(), sp.begin() + static_cast<long>(lead));
   }
   std::erase_if(out, [](const Idx &s) { return s.empty(); });
@@ -1194,5 +1203,11 @@ bool emit_span(const std::string &tex) {
   }
   return false;
 }
+
+}  // namespace hp::tex
+
+namespace hp::tex {
+
+bool is_math_font(const std::string &font_name) { return detail::is_tex_math_font(font_name); }
 
 }  // namespace hp::tex

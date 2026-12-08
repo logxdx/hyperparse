@@ -66,4 +66,8 @@ bool has_structure(const std::string &tex);
 // HP_TEX_MATH=structure restores LiteParse's rule.
 bool emit_span(const std::string &tex);
 
+// A math font page_math reads (TeX-encoded, AMS / Euler / rsfs, or OpenType math), by its PDF base name. Text left
+// in such a font (a comma, a number-only cell) is math typesetting: its slant or weight is no emphasis.
+bool is_math_font(const std::string &font_name);
+
 }  // namespace hp::tex

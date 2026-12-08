@@ -544,6 +544,12 @@ void assign_styles(PageText &pt, const std::vector<int> &flags, const std::vecto
              font_family(n) == body_family)
       it.style |= kStyleBold;
     if ((f & kItalicFlag) || name_has(n, {"Italic", "Oblique"})) it.style |= kStyleItalic;
+    // Text left in a math font (cmmi commas, a number-only set "{1, 3, 4}") is math typesetting: no emphasis.
+    static const bool tex_structure = [] {
+      const char *e = std::getenv("HP_TEX_MATH");
+      return e && std::string_view(e) == "structure";
+    }();
+    if (!tex_structure && !(it.style & kStyleMath) && tex::is_math_font(n)) it.style &= ~(kStyleItalic | kStyleBold);
     if (!(f & kMeasuredProportional) &&
         ((f & kFixedPitch) ||
          name_has(n, {"Courier", "Mono", "Consolas", "Menlo", "Source Code", "Inconsolata", "Hack", "Fira Code"})))

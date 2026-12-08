@@ -1,5 +1,6 @@
 # Build output and the installed bundle
 /build/
+/build-cpu/
 /dist/
 
 # Models live on Hugging Face (and in the HF + engine caches); test PDFs are local

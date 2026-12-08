@@ -39,7 +39,7 @@ large GPU and a Python runtime. hyperparse is built to do the same job on a sing
 | Scripts | Lines in scripts PP-OCRv6 does not read (Cyrillic, Greek, Arabic, Hebrew, Indic scripts, Thai, Lao, Khmer, Hangul, Armenian, Georgian, Ethiopic, ...) are read again by Indra OCR's recognizers (see [Script router](#script-router)). |
 | Reading order | D-FINE pipeline: OrderNet orders the lines on each page and groups them into paragraphs, headings and lists, with XY-cut as a fallback. V4 pipeline: the layout model's own reading-order heads order the regions. |
 | Tables | LayoutNet recovers rows, columns, spanning cells and header rows, written as HTML inside the Markdown and cleaned up the way LiteParse does. Ruled tables take their structure from a table-cell detector instead (see [Table-cell detector](#table-cell-detector)). Without LayoutNet, tables are built from the text positions. |
-| Formulas | Display formulas become LaTeX. Inline math in PDFs made with TeX is read from the PDF's glyphs. |
+| Formulas | Display formulas become LaTeX. Inline math is read from the PDF's glyphs as LaTeX, no model needed: PDFs made with pdfLaTeX (Computer Modern, Latin Modern, tx/px, AMS, Euler, mathptmx, mathpazo fonts), XeLaTeX and LuaLaTeX (unicode-math), Typst and Word (OpenType math fonts such as Cambria Math). |
 | Styles | Bold, italic, code, strikethrough, underline, superscripts and subscripts from the text layer are kept as Markdown. |
 | Images | Pictures, charts, chemical structures, stamps, tables and formulas can be saved as PNG files and linked from the Markdown. See [Extracting images and tables](#extracting-images-and-tables). |
 | Output | Markdown for each page and for the whole document, and JSON with every region, line and table. |
@@ -66,6 +66,40 @@ The models are hosted on Hugging Face at
 [`logxdx/hyperparse-models`](https://huggingface.co/logxdx/hyperparse-models). hyperparse
 downloads only the files listed in the repository's `manifest.json` and checks each one against
 its SHA-256 hash.
+
+### CPU build (no GPU)
+
+For born-digital PDFs on a machine without an NVIDIA GPU, there is a CPU build: one binary,
+`hyperparse_cpu`, that reads the PDF's text layer and writes Markdown. It needs only a C++20
+compiler (tested with GCC 16), CMake 3.24+ and Ninja; no CUDA, no TensorRT and no models.
+
+```sh
+cmake -S . -B build-cpu -G Ninja -DHP_CPU_ONLY=ON   # downloads PDFium and the JSON header into build-cpu/_deps
+ninja -C build-cpu
+cmake --install build-cpu                          # dist/bin/hyperparse_cpu + dist/lib/libpdfium.so, linked into ~/.local/bin
+
+hyperparse_cpu doc.pdf --md doc.md                 # or without --md: Markdown to standard output
+hyperparse_cpu paper.pdf --pages 3-5               # pages 3 to 5 only
+```
+
+It runs the same code as the GPU build for everything that needs no model: the text layer with its
+inline styles, math as LaTeX (see Formulas under [Features](#features)), lines and paragraphs,
+headings, XY-cut reading order and the document pass (running headers and footers left out,
+paragraphs joined across pages). It takes about 4 ms per page on one laptop CPU core (68 arXiv
+papers, 1,936 pages, in 8 seconds).
+
+What it leaves out is everything the GPU build reads from pixels or a layout model:
+
+- Pages without a usable text layer (scans, broken fonts) are skipped. Pages where only some parts
+  need OCR (text inside images, unreadable glyphs) keep their readable text. The Markdown marks both
+  with an HTML comment such as `<!-- needs OCR (scanned): not read by the CPU build -->`.
+- A scan that carries its own hidden OCR text is read from that text, and marked as such.
+- There are no layout regions: no tables as tables, no figure or formula crops, no captions or
+  footnote placement, and display formulas are read from their glyphs rather than by the formula
+  model, so tall structures such as stacked limits come out in pieces.
+
+`-DHP_LINK_DIR=<dir>` links the binary somewhere else, and an empty value means no link, as for the
+GPU build.
 
 ## Usage
 
@@ -510,7 +544,8 @@ lines or text units:
 ## Repository layout
 
 ```
-src/          the engine: page pipeline, models, text layer, tables, image extraction, model store
+src/          the engine: page pipeline, models, text layer, tables, image extraction, model store;
+              hyperparse_cpu.cpp is the CPU build's command-line tool
 src/core/     building blocks: TensorRT wrapper, OCR kernels and recognition, reading order,
               PDF text layer, Markdown export
 server/       hyperparse_server: HTTP routes, job queue, metrics, API documentation, web interface

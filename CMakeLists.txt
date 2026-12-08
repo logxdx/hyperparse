@@ -2,6 +2,13 @@ cmake_minimum_required(VERSION 3.24)
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
 endif()
+# HP_CPU_ONLY: the CPU build. Only hyperparse_cpu (src/hyperparse_cpu.cpp): born-digital PDFs from their text
+# layer (text, styles, math as LaTeX), no CUDA, no TensorRT, no models. Needs a C++20 compiler and CMake; PDFium
+# and nlohmann/json are fetched as for the GPU build.
+option(HP_CPU_ONLY "CPU build: hyperparse_cpu only (text layer, no GPU, no models)" OFF)
+if(HP_CPU_ONLY)
+  project(hyperparse LANGUAGES CXX)
+else()
 if(NOT CMAKE_CUDA_ARCHITECTURES)
   set(CMAKE_CUDA_ARCHITECTURES native)
 endif()
@@ -17,6 +24,7 @@ if(NOT CMAKE_CUDA_COMPILER AND NOT DEFINED ENV{CUDACXX})
   endforeach()
 endif()
 project(hyperparse LANGUAGES CXX CUDA)
+endif()
 if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
   set(CMAKE_INSTALL_PREFIX ${CMAKE_SOURCE_DIR}/dist CACHE PATH "install folder: binaries + their libraries" FORCE)
 endif()
@@ -28,13 +36,14 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # Source paths in __FILE__ (error messages) relative to the repo, not this machine.
 add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-ffile-prefix-map=${CMAKE_SOURCE_DIR}/=>
                     $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-ffile-prefix-map=${CMAKE_SOURCE_DIR}/=>)
-find_package(CUDAToolkit REQUIRED)
-message(STATUS "CUDA: ${CUDAToolkit_VERSION} in ${CUDAToolkit_BIN_DIR}")
-
 # Third-party dependencies are found where they are installed, or else fetched
 # into the build tree (build/_deps) on the first configure. Nothing lives in the
 # source tree.
 set(HP_DEPS ${CMAKE_BINARY_DIR}/_deps)
+
+if(NOT HP_CPU_ONLY)
+find_package(CUDAToolkit REQUIRED)
+message(STATUS "CUDA: ${CUDAToolkit_VERSION} in ${CUDAToolkit_BIN_DIR}")
 
 # TensorRT: -DTensorRT_ROOT=<tarball dir> (or env TensorRT_ROOT / TENSORRT_ROOT),
 # else the system paths (apt/dnf packages), else the pip wheel in trt-env/.venv
@@ -90,6 +99,7 @@ message(STATUS "TensorRT: ${NVINFER} (headers ${_trt_ver} in ${TRT_INCLUDE_DIR})
 
 find_package(ZLIB REQUIRED)  # PNG encoding of extracted regions (extract.cpp)
 find_package(CURL REQUIRED)  # headers only: libcurl is dlopen'ed for model downloads
+endif()  # NOT HP_CPU_ONLY
 
 # PDFium: run-llama's fork (chromium/8058): the stock API plus per-char char codes
 # and the font glyph-name/encoding/ToUnicode queries that glyph recovery uses.
@@ -119,6 +129,60 @@ if(NOT EXISTS ${JSON_INCLUDE_DIR}/nlohmann/json.hpp)
   file(DOWNLOAD https://github.com/nlohmann/json/releases/download/v3.12.0/json.hpp
        ${JSON_INCLUDE_DIR}/nlohmann/json.hpp
        EXPECTED_HASH SHA256=aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63 TLS_VERIFY ON)
+endif()
+
+if(HP_CPU_ONLY)
+  # The text layer, TeX math, line merging, page assembly (XY-cut order, no layout model, no OrderNet), the core
+  # Markdown renderer and the document pass: the GPU build's own code, without anything that needs a GPU.
+  file(GLOB HP_TEXT_CORE CONFIGURE_DEPENDS
+       ${CMAKE_SOURCE_DIR}/src/core/markdown/*.cpp ${CMAKE_SOURCE_DIR}/src/core/table/*.cpp
+       ${CMAKE_SOURCE_DIR}/src/core/layout/blocks/*.cpp ${CMAKE_SOURCE_DIR}/src/core/layout/order/*.cpp
+       ${CMAKE_SOURCE_DIR}/src/core/docassembly/*.cpp ${CMAKE_SOURCE_DIR}/src/core/formula/ppformulanet/latex_normalize.cpp)
+  set_source_files_properties(${HP_TEXT_CORE} PROPERTIES COMPILE_OPTIONS "-w")
+  add_library(hp_text STATIC
+    ${HP_TEXT_CORE}
+    src/text_layer.cpp
+    src/glyph_decoder.cpp
+    src/tex_math/tex_math.cpp
+    src/tex_math/encodings.cpp
+    src/tex_math/structures.cpp
+    src/tex_math/collect.cpp
+    src/assemble.cpp
+    src/style_md.cpp
+    src/layout_class.cpp
+    src/table_fix.cpp
+    src/table_grid.cpp
+    src/tablenet/text.cpp
+    src/tablenet/decode.cpp
+    src/doc_assembly.cpp)
+  target_compile_definitions(hp_text PUBLIC HP_CPU_ONLY)
+  target_include_directories(hp_text PUBLIC ${CMAKE_SOURCE_DIR}/src)
+  target_include_directories(hp_text SYSTEM PUBLIC ${PDFIUM_DIR}/include ${JSON_INCLUDE_DIR})
+  target_link_libraries(hp_text PUBLIC ${PDFIUM_DIR}/lib/libpdfium.so)
+  set_source_files_properties(src/table_fix.cpp src/tablenet/text.cpp src/tablenet/decode.cpp
+    src/tex_math/tex_math.cpp src/tex_math/structures.cpp src/tex_math/collect.cpp
+    PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+  target_compile_options(hp_text PRIVATE -O3 -Wall -Wextra)
+  add_executable(hyperparse_cpu src/hyperparse_cpu.cpp)
+  target_link_libraries(hyperparse_cpu PRIVATE hp_text)
+  target_compile_options(hyperparse_cpu PRIVATE -O3 -Wall -Wextra)
+  set_target_properties(hyperparse_cpu PROPERTIES BUILD_RPATH "${PDFIUM_DIR}/lib" INSTALL_RPATH "$ORIGIN/../lib")
+  install(TARGETS hyperparse_cpu RUNTIME DESTINATION bin)
+  file(REAL_PATH ${PDFIUM_DIR}/lib/libpdfium.so _pdfium_real)
+  install(FILES ${_pdfium_real} DESTINATION lib RENAME libpdfium.so)
+  set(HP_LINK_DIR "$ENV{HOME}/.local/bin" CACHE PATH "where `cmake --install` links hyperparse_cpu (empty = no links)")
+  if(HP_LINK_DIR)
+    install(CODE "
+      set(_link \"${HP_LINK_DIR}/hyperparse_cpu\")
+      if(EXISTS \"\${_link}\" AND NOT IS_SYMLINK \"\${_link}\")
+        message(WARNING \"not linking \${_link}: a real file is there\")
+      else()
+        file(MAKE_DIRECTORY \"${HP_LINK_DIR}\")
+        file(CREATE_LINK \"\${CMAKE_INSTALL_PREFIX}/bin/hyperparse_cpu\" \"\${_link}\" SYMBOLIC)
+        message(STATUS \"Linked: \${_link} -> \${CMAKE_INSTALL_PREFIX}/bin/hyperparse_cpu\")
+      endif()")
+  endif()
+  return()
 endif()
 
 # The engine: src/ (hyperparse) and src/core/ (TensorRT wrapper, OCR kernels and
