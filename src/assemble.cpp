@@ -298,7 +298,10 @@ std::vector<PageLine> merge_into_lines(const std::vector<PageLine> &in, const st
           return t.size() == n && (c >= 0x80 || std::isalpha(c));
         };
         const bool cap = one_letter(l.text) && l.y1 - l.y0 > 2.5f * (it.y1 - it.y0);
-        if (gap > 0.12f * h && !cap) l.text += ' ';
+        // Two math items set tight ("$\mathbf{a}\in$" + "$_{\mathbb{A}}$", pieces of a big operator) keep a space:
+        // "$a$$b$" reads as display math in Markdown.
+        const bool math_pair = !l.text.empty() && l.text.back() == '$' && !it.text.empty() && it.text[0] == '$';
+        if ((gap > 0.12f * h && !cap) || math_pair) l.text += ' ';
         const auto off = static_cast<uint32_t>(l.text.size());
         l.text += it.text;
         for (const StyleRun &r : it.styles) l.styles.push_back({r.b + off, r.e + off, r.style});
