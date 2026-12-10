@@ -59,7 +59,9 @@ std::string demangle(const char *n) {
   char *d = abi::__cxa_demangle(n, nullptr, nullptr, &st);
   std::string s = st == 0 && d ? d : n;
   std::free(d);
-  // Drop template arguments and parameters: group kernels by their base name.
+  // Drop template arguments and parameters: group kernels by their base name. "(anonymous namespace)::" is not a
+  // parameter list: remove it first, or every kernel in an anonymous namespace groups as its enclosing namespace.
+  for (size_t a; (a = s.find("(anonymous namespace)::")) != std::string::npos;) s.erase(a, 23);
   const size_t p = s.find('(');
   if (p != std::string::npos) s.resize(p);
   return s.size() > 140 ? s.substr(0, 140) : s;
