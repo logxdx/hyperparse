@@ -14,7 +14,9 @@
 namespace hp::tn {
 
 inline constexpr int kFeatDim = 68;
-inline constexpr int kImgSide = 1024;  // the image branch's square canvas
+// The page image's longest side and the largest canvas. LayoutNet v1.0.1 reads a 1024 canvas; v1.5 (HGNetV2 branch,
+// `cfg.img.side` 768) a 768 one, made from the 1024 page image by a second area resample (to_side), as liteparse does.
+inline constexpr int kImgSide = 1024;
 inline constexpr float kRulesDpi = 150.f;  // training rendered pages at 150 dpi
 
 // Ruling lines in page points: horizontal {y, x0, x1}, vertical {x, y0, y1}.
@@ -38,6 +40,10 @@ struct PageImage {
   float k = 0;
 };
 PageImage page_image(const std::vector<uint8_t> &grey, int w, int h, float px_per_pt);
+// The page image for a model with a `side` canvas: longest side scaled to `side` (area resample, liteparse
+// features.rs input_with_side: width round(w * s) in [8, side]), pixels per point scaled with it. side >= the
+// image's longest side: unchanged.
+PageImage to_side(const PageImage &im, int side);
 
 // The model's image inputs: canvas [kImgSide^2] ink in [0, 1] (white = 0), unit boxes as
 // fractions of the canvas, and the page extent on it.
@@ -46,9 +52,9 @@ struct ImgInput {
   std::vector<std::array<float, 4>> boxes;
   float valid[2] = {0, 0};
 };
-ImgInput image_input(const PageImage &im, const std::vector<Unit> &units);
+ImgInput image_input(const PageImage &im, const std::vector<Unit> &units, int side = kImgSide);
 // image_input without the canvas (built on the GPU instead: TableNet::forward with a PageImage).
-ImgInput image_boxes(const PageImage &im, const std::vector<Unit> &units);
+ImgInput image_boxes(const PageImage &im, const std::vector<Unit> &units, int side = kImgSide);
 
 // [N, kFeatDim] row-major. `rules` null = unknown (rule flags all 0, including "known").
 std::vector<float> unit_features(const std::vector<Unit> &units, double page_w, double page_h, const Rules *rules);

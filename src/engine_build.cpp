@@ -623,9 +623,21 @@ void build_plan(const PlanSpec &spec, const std::string &onnx_dir, const std::st
   if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess) workspace = std::min(workspace, free_b / 10 * 6);
   (void)cudaGetLastError();
   cfg->setMemoryPoolLimit(nvinfer1::MemoryPoolType::kWORKSPACE, workspace);
+  // LayoutNet: the image canvas side comes from the model's own header (ONNX metadata "liteparse.tablenet",
+  // cfg.img.side: 768 for v1.5.0; absent = 1024, v1.0.1).
+  int tn_side = 1024;
+  if (spec.onnx == kTableOnnx) {
+    std::ifstream f(onnx, std::ios::binary);
+    const std::string bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    const size_t key = bytes.rfind("liteparse.tablenet");
+    const size_t at = key == std::string::npos ? key : bytes.find("\"side\":", key);
+    if (at != std::string::npos && at - key < 8192) tn_side = std::atoi(bytes.c_str() + at + 7);
+    if (tn_side != 1024 && tn_side != 768) throw std::runtime_error("LayoutNet: unexpected image side in " + onnx);
+  }
   for (const Profile &p : spec.profiles) {
     nvinfer1::IOptimizationProfile *prof = builder->createOptimizationProfile();
-    for (const InputRange &in : p) {
+    for (InputRange in : p) {
+      if (spec.onnx == kTableOnnx && in.name == "image") in.min = in.opt = in.max = {1, 1, tn_side, tn_side};
       using S = nvinfer1::OptProfileSelector;
       if (!prof->setDimensions(in.name.c_str(), S::kMIN, to_dims(in.min)) ||
           !prof->setDimensions(in.name.c_str(), S::kOPT, to_dims(in.opt)) ||

@@ -249,7 +249,9 @@ void ModelSet::warmup() {
     im.h = 1024;
     im.px.assign(static_cast<size_t>(im.w) * im.h, 255);
     im.k = 1024.f / 792.f;
-    (void)tablenet_->forward(feats, pairf, static_cast<int>(units.size()), tn::image_input(im, units), table_stream_);
+    const int side = tablenet_->side();
+    (void)tablenet_->forward(feats, pairf, static_cast<int>(units.size()),
+                             tn::image_input(tn::to_side(im, side), units, side), table_stream_);
   }
   if (orient_) {
     hp::core::CudaPtr<uint8_t> blank(static_cast<size_t>(300) * 400 * 3);
