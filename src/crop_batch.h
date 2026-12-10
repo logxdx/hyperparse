@@ -39,6 +39,7 @@ struct CropDesc {
   int src_ch[3];       // page channel (0=B,1=G,2=R) feeding output channel c
   float mean[3], inv_std[3], pad[3];
   int mode;
+  int grey;            // kRecWarp: one plane, luma of src_ch 0..2 as B, G, R; pad[0] past the valid region
   int tile_begin;      // filled by CropBatch::launch
 };
 
@@ -47,8 +48,9 @@ class CropBatch {
   void clear() { h_.clear(); }
   [[nodiscard]] size_t size() const { return h_.size(); }
 
-  // Rec line: PaddleRec geometry (compute_crop_transform to h=48, width W padded).
-  void add_rec_line(const hp::core::Box &box, float *dst, int dst_w, int dst_h = 48);
+  // Rec line: PaddleRec geometry (compute_crop_transform to h=48, width W padded). grey: one plane (luma),
+  // x/127.5 - 1, padded white (+1), for a one-channel recogniser (OCRia-nano); else RGB, zero pad.
+  void add_rec_line(const hp::core::Box &box, float *dst, int dst_w, int dst_h = 48, bool grey = false);
   // SLANeXt table crop: ResizeByLong(dst) of page rect, ImageNet norm, BGR CHW, pad (0-mean)/std.
   void add_table(int x, int y, int w, int h, float *dst, int dst_size = 488);
   // Det region packing: page rect resized by `scale` into a [3, canvas_h, canvas_w]

@@ -14,6 +14,10 @@
 #include "core/kernels/kernels.h"
 #include "core/recognition/ctc_decode.h"
 #include "core/recognition/rec_geometry.h"
+#include "engine_build.h"
+#include <fstream>
+#include <sstream>
+#include <nlohmann/json.hpp>
 #include "script.h"
 #include "typography.h"
 
@@ -21,7 +25,7 @@ namespace hp {
 
 namespace {
 
-// A decoded character with its position along the line in CTC steps (8 input columns each).
+// A decoded character with its position along the line in CTC steps (stride_ input columns each).
 struct Emit {
   float at;
   const std::string *text;
@@ -55,6 +59,37 @@ std::pair<std::string, float> join_emits(const std::vector<Emit> &e, float steps
 bool RecBatcher::load(const std::string &plan, const std::string &dict) {
   engine_ = std::make_unique<hp::core::engine::TrtEngine>(plan);
   if (!engine_->load()) return false;
+  const auto &outs = engine_->output_names();
+  ids_out_ = std::ranges::find(outs, "ids") != outs.end() && std::ranges::find(outs, "conf") != outs.end();
+  if (ids_out_) {  // OCRia-nano: ids + conf, one grey channel, its character set
+    const nvinfer1::DataType it = engine_->tensor_type("ids");
+    if (it != nvinfer1::DataType::kINT64 && it != nvinfer1::DataType::kINT32)
+      throw std::runtime_error(plan + ": ids must be int32 or int64");
+    if (engine_->tensor_type("conf") != nvinfer1::DataType::kFLOAT) throw std::runtime_error(plan + ": conf must be FP32");
+    ids64_ = it == nvinfer1::DataType::kINT64;
+    in_name_ = engine_->input_names().at(0);
+    in_ch_ = 1;
+    wmul_ = 128;
+    max_w_ = std::min(max_w_, kNanoRecMaxW);
+    nvinfer1::Dims d{};
+    d.nbDims = 4;
+    d.d[0] = 1, d.d[1] = 1, d.d[2] = kH, d.d[3] = 512;
+    if (!engine_->set_input_shape(in_name_, d)) throw std::runtime_error(plan + ": input is not [N, 1, 48, W]");
+    const nvinfer1::Dims od = engine_->tensor_shape("ids");
+    if (od.nbDims != 2 || od.d[1] <= 0 || 512 % od.d[1]) throw std::runtime_error(plan + ": unexpected ids shape");
+    stride_ = static_cast<int>(512 / od.d[1]);
+    std::ifstream f(dict);
+    if (!f) return false;
+    std::stringstream ss;
+    ss << f.rdbuf();
+    const nlohmann::json j = nlohmann::json::parse(ss.str());
+    const nlohmann::json &chars = j.is_object() ? j.at("chars") : j;
+    labels_.push_back("blank");
+    for (const auto &c : chars) labels_.push_back(c.get<std::string>());
+    for (std::string &l : labels_) fold_typography(l);
+    classes_ = static_cast<int>(labels_.size());
+    return true;
+  }
   if (engine_->output_type() != nvinfer1::DataType::kHALF)
     throw std::runtime_error(plan + ": the recogniser's logits must be FP16; rebuild the plan (delete it)");
   nvinfer1::Dims d{};
@@ -125,7 +160,7 @@ void RecBatcher::enqueue(const hp::core::GpuImage &img, std::span<const RecGroup
       const auto ct = hp::core::compute_crop_transform(boxes[i], kH, 1 << 20);  // natural width
       const int wn = std::max(ct.crop_width, hp::core::recognition::kMinRecWidth);
       if (wn <= max_w_) {
-        items.push_back({boxes[i], {n_out_ + i, 0, 1, 0.f, 1.f, wn}, std::max(48, (wn + 31) / 32 * 32)});
+        items.push_back({boxes[i], {n_out_ + i, 0, 1, 0.f, 1.f, wn}, pad_width(wn)});
         continue;
       }
       // The quad in reading order (compute_crop_transform reads a vertical box from its
@@ -134,14 +169,15 @@ void RecBatcher::enqueue(const hp::core::GpuImage &img, std::span<const RecGroup
       const int o[4] = {ct.vertical ? 3 : 0, ct.vertical ? 0 : 1, ct.vertical ? 1 : 2, ct.vertical ? 2 : 3};
       std::array<std::array<float, 2>, 4> q;
       for (int k = 0; k < 4; ++k) q[k] = {(float)bx[o[k]][0], (float)bx[o[k]][1]};
-      const int n = (wn - kPieceOverlap + kPieceW - kPieceOverlap - 1) / (kPieceW - kPieceOverlap);
+      const int piece_w = std::min(kPieceW, max_w_);
+      const int n = (wn - kPieceOverlap + piece_w - kPieceOverlap - 1) / (piece_w - kPieceOverlap);
       const float len = (float)(wn + (n - 1) * kPieceOverlap) / n;  // piece width, columns
       const float step = (len - kPieceOverlap) / wn, span = len / wn;
       for (int k = 0; k < n; ++k) {
         const float a = k * step, b = k + 1 == n ? 1.f : std::min(1.f, a + span);
         const hp::core::Box pb = lerp_quad(q, a, b);
         const int pw = std::max(hp::core::compute_crop_transform(pb, kH, max_w_).crop_width, 48);
-        items.push_back({pb, {n_out_ + i, k, n, a, b, pw}, std::max(48, (pw + 31) / 32 * 32)});
+        items.push_back({pb, {n_out_ + i, k, n, a, b, pw}, pad_width(pw)});
       }
     }
     const int n = (int)items.size();
@@ -163,9 +199,9 @@ void RecBatcher::enqueue(const hp::core::GpuImage &img, std::span<const RecGroup
         W = nw;
         ++end;
       }
-      bs_.push_back({slot0 + beg, slot0 + end, W, in_total, rows_total, W / 8, grp.no_cjk});
-      in_total += (size_t)(end - beg) * 3 * kH * W;
-      rows_total += (size_t)(end - beg) * (W / 8);
+      bs_.push_back({slot0 + beg, slot0 + end, W, in_total, rows_total, W / stride_, grp.no_cjk});
+      in_total += (size_t)(end - beg) * in_ch_ * kH * W;
+      rows_total += (size_t)(end - beg) * (W / stride_);
       beg = end;
     }
     n_out_ += (int)boxes.size();
@@ -175,13 +211,15 @@ void RecBatcher::enqueue(const hp::core::GpuImage &img, std::span<const RecGroup
   if (rows_total > rows_cap_) {
     d_idx_.reset(rows_total); d_score_.reset(rows_total);
     h_idx_.reset(rows_total); h_score_.reset(rows_total);
+    if (ids64_) { d_ids64_.reset(rows_total); h_ids64_.reset(rows_total); }
     rows_cap_ = rows_total;
   }
   // One launch: every piece of every batch, straight into its batch's input tensor.
   crops_.clear();
   for (const auto &b : bs_)
     for (int j = b.beg; j < b.end; ++j)
-      crops_.add_rec_line(slot_box[j], d_in_.get() + b.in_off + (size_t)(j - b.beg) * 3 * kH * b.W, b.W, kH);
+      crops_.add_rec_line(slot_box[j], d_in_.get() + b.in_off + (size_t)(j - b.beg) * in_ch_ * kH * b.W, b.W, kH,
+                          in_ch_ == 1);
   crops_.launch(static_cast<const uint8_t *>(img.data), img.step, img.cols, img.rows, s);
 
   for (auto &b : bs_) {
@@ -189,9 +227,20 @@ void RecBatcher::enqueue(const hp::core::GpuImage &img, std::span<const RecGroup
     nvinfer1::Dims d{};
     d.nbDims = 4;
     d.d[0] = cnt;
-    d.d[1] = 3;
+    d.d[1] = in_ch_;
     d.d[2] = kH;
     d.d[3] = b.W;
+    if (ids_out_) {  // ids + conf straight into this batch's rows
+      engine_->set_tensor_address(in_name_, d_in_.get() + b.in_off);
+      engine_->set_tensor_address("ids", ids64_ ? static_cast<void *>(d_ids64_.get() + b.row_off)
+                                                : static_cast<void *>(d_idx_.get() + b.row_off));
+      engine_->set_tensor_address("conf", d_score_.get() + b.row_off);
+      if (!engine_->set_input_shape(in_name_, d) || !engine_->execute(s)) throw std::runtime_error("rec execute failed");
+      const nvinfer1::Dims od = engine_->tensor_shape("ids");
+      b.T = static_cast<int>(od.d[1]);
+      if (b.T != b.W / stride_) throw std::runtime_error("rec: unexpected sequence length");
+      continue;
+    }
     engine_->bind_io(d_in_.get() + b.in_off, d_out_.get());
     if (!engine_->infer_dynamic(d, s)) throw std::runtime_error("rec execute failed");
     b.T = engine_->get_output_dims().d[1];
@@ -199,8 +248,11 @@ void RecBatcher::enqueue(const hp::core::GpuImage &img, std::span<const RecGroup
     hp::core::kernels::cuda_argmax_logits(d_out_.get(), d_idx_.get() + b.row_off, d_score_.get() + b.row_off,
                                           cnt * b.T, classes_, s, b.no_cjk ? d_non_cjk_.get() : nullptr);
   }
-  // Rows are laid out per batch at stride W/8 per line; copy the whole region once.
-  CUDA_CHECK(cudaMemcpyAsync(h_idx_.get(), d_idx_.get(), rows_total * sizeof(int), cudaMemcpyDeviceToHost, s));
+  // Rows are laid out per batch at stride W/stride_ per line; copy the whole region once.
+  if (ids64_)
+    CUDA_CHECK(cudaMemcpyAsync(h_ids64_.get(), d_ids64_.get(), rows_total * sizeof(int64_t), cudaMemcpyDeviceToHost, s));
+  else
+    CUDA_CHECK(cudaMemcpyAsync(h_idx_.get(), d_idx_.get(), rows_total * sizeof(int), cudaMemcpyDeviceToHost, s));
   CUDA_CHECK(cudaMemcpyAsync(h_score_.get(), d_score_.get(), rows_total * sizeof(float), cudaMemcpyDeviceToHost, s));
   CUDA_CHECK(cudaEventRecord(done_, s));
 }
@@ -210,8 +262,13 @@ TextRecognizer::Texts RecBatcher::collect() {
   pos_.assign(n_out_, {});
   if (n_out_ == 0) return out;
   CUDA_CHECK(cudaEventSynchronize(done_));
+  if (ids64_) {  // class ids fit int (the character set is small)
+    size_t rows = 0;
+    for (const auto &b : bs_) rows = std::max(rows, b.row_off + (size_t)(b.end - b.beg) * b.T);
+    for (size_t r = 0; r < rows; ++r) h_idx_.get()[r] = static_cast<int>(h_ids64_.get()[r]);
+  }
   // Pieces of split lines: each decoded character with its position along the whole line
-  // (0..1), from its CTC time step (8 input columns per step) within its piece.
+  // (0..1), from its CTC time step (stride_ input columns per step) within its piece.
   struct Glyph {
     float at;
     int piece;
@@ -224,18 +281,21 @@ TextRecognizer::Texts RecBatcher::collect() {
       const int *idx = h_idx_.get() + b.row_off + (size_t)(j - b.beg) * b.T;
       const float *sc = h_score_.get() + b.row_off + (size_t)(j - b.beg) * b.T;
       const Piece &p = piece_[j];
+      // OCRia-nano: only the steps of the line's own width (the rest read the white padding), as liteparse.
+      const int T = ids_out_ ? std::clamp(p.width / stride_, 1, b.T) : b.T;
+      const float st = static_cast<float>(stride_);
       if (p.count == 1) {
         std::vector<Emit> e;
-        for (int t = 0, last = -1; t < b.T; last = idx[t], ++t)
+        for (int t = 0, last = -1; t < T; last = idx[t], ++t)
           if (idx[t] != last && idx[t] != 0 && idx[t] < (int)labels_.size())
             e.push_back({t + 0.5f, &labels_[idx[t]], sc[t]});
-        out[p.out] = join_emits(e, p.width / 8.f, pos_[p.out]);
+        out[p.out] = join_emits(e, p.width / st, pos_[p.out]);
         continue;
       }
       std::vector<Glyph> &g = split[p.out];
-      for (int t = 0, last = -1; t < b.T; last = idx[t], ++t)
+      for (int t = 0, last = -1; t < T; last = idx[t], ++t)
         if (idx[t] != last && idx[t] != 0 && idx[t] < (int)labels_.size()) {
-          const float u = std::min(1.f, (t + 0.5f) * 8.f / p.width);
+          const float u = std::min(1.f, (t + 0.5f) * st / p.width);
           g.push_back({p.a + u * (p.b - p.a), p.index, labels_[idx[t]], sc[t]});
         }
     }
@@ -255,7 +315,7 @@ TextRecognizer::Texts RecBatcher::collect() {
     const auto &v = spans[line];
     std::ranges::stable_sort(glyphs, {}, &Glyph::at);
     // Positions along the line (0..1) in steps of the whole line's width.
-    const float steps = line_cols[line] / 8.f;
+    const float steps = line_cols[line] / static_cast<float>(stride_);
     std::vector<Emit> e;
     for (const Glyph &g : glyphs) {
       const float lo = g.piece == 0 ? -1.f : 0.5f * (v[g.piece - 1].second + v[g.piece].first);

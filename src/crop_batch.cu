@@ -46,6 +46,7 @@ crop_batch_kernel(const uint8_t *__restrict__ src, int src_step, int src_w, int 
 
   if (x >= d.valid_w || y >= d.valid_h) {
     o[0] = d.pad[0];
+    if (d.grey) return;
     o[plane] = d.pad[1];
     o[2 * plane] = d.pad[2];
     return;
@@ -60,7 +61,8 @@ crop_batch_kernel(const uint8_t *__restrict__ src, int src_step, int src_w, int 
     float sx = (d.M[0] * x + d.M[1] * y + d.M[2]) * inv_denom;
     float sy = (d.M[3] * x + d.M[4] * y + d.M[5]) * inv_denom;
     if (!isfinite(sx) || !isfinite(sy)) {
-      o[0] = 0.f;
+      o[0] = d.grey ? d.pad[0] : 0.f;
+      if (d.grey) return;
       o[plane] = 0.f;
       o[2 * plane] = 0.f;
       return;
@@ -105,6 +107,10 @@ crop_batch_kernel(const uint8_t *__restrict__ src, int src_step, int src_w, int 
               w01 * px(src, src_step, ax0, ay1, ch) + w11 * px(src, src_step, ax1, ay1, ch);
     }
   }
+  if (d.grey) {  // one plane: luma (BT.601) of the page's B, G, R (src_ch 0, 1, 2)
+    o[0] = ((0.114f * c3[0] + 0.587f * c3[1] + 0.299f * c3[2]) * (1.0f / 255.0f) - d.mean[0]) * d.inv_std[0];
+    return;
+  }
   o[0] = (c3[0] * (1.0f / 255.0f) - d.mean[0]) * d.inv_std[0];
   o[plane] = (c3[1] * (1.0f / 255.0f) - d.mean[1]) * d.inv_std[1];
   o[2 * plane] = (c3[2] * (1.0f / 255.0f) - d.mean[2]) * d.inv_std[2];
@@ -112,7 +118,7 @@ crop_batch_kernel(const uint8_t *__restrict__ src, int src_step, int src_w, int 
 
 }  // namespace
 
-void CropBatch::add_rec_line(const hp::core::Box &box, float *dst, int dst_w, int dst_h) {
+void CropBatch::add_rec_line(const hp::core::Box &box, float *dst, int dst_w, int dst_h, bool grey) {
   const auto ct = hp::core::compute_crop_transform(box, dst_h, dst_w);
   CropDesc d{};
   std::memcpy(d.M, ct.M_inv, sizeof d.M);
@@ -128,6 +134,11 @@ void CropBatch::add_rec_line(const hp::core::Box &box, float *dst, int dst_w, in
     d.mean[c] = 0.5f;
     d.inv_std[c] = 2.0f;
     d.pad[c] = 0.f;
+  }
+  if (grey) {  // one plane, page B G R in order (luma in the kernel), x/127.5 - 1, white pad (OCRia-nano rec)
+    for (int c = 0; c < 3; ++c) d.src_ch[c] = c;
+    d.pad[0] = 1.f;
+    d.grey = 1;
   }
   d.mode = kRecWarp;
   h_.push_back(d);

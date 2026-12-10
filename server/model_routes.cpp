@@ -15,6 +15,7 @@
 
 #include <drogon/HttpAppFramework.h>
 
+#include "engine_build.h"
 #include "metrics.h"
 #include "request.h"
 #include "routes.h"
@@ -165,12 +166,12 @@ void handle_model_config(ServerContext &ctx, const drogon::HttpRequestPtr &req, 
   auto tier = [&](const char *key, std::string &dst) {
     const std::string v = req->getParameter(key);
     if (v.empty()) return true;
-    if (v != "tiny" && v != "small" && v != "medium") return false;
+    if (std::string_view(key) == "rec" ? !rec_tier_ok(v) : !det_tier_ok(v)) return false;
     dst = v;
     return true;
   };
   if (!tier("det", m.det_tier) || !tier("rec", m.rec_tier))
-    return cb(error_response({drogon::k400BadRequest, "INVALID_PARAMETER", "det and rec must be tiny, small or medium"}));
+    return cb(error_response({drogon::k400BadRequest, "INVALID_PARAMETER", "det must be tiny, small or medium; rec tiny, small, medium or nano"}));
   if (!m.ocr) return cb(error_response({drogon::k400BadRequest, "OCR_OFF", "the server runs without OCR (--no-ocr)"}));
   if (ctx.draining.load())
     return cb(error_response({drogon::k503ServiceUnavailable, "SHUTTING_DOWN", "server is shutting down"}));

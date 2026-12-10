@@ -73,13 +73,28 @@ inline const std::vector<std::string> &ocr_tiers() {
 inline std::string det_onnx(const std::string &t) { return "det_" + t + "_fp16.onnx"; }
 inline std::string rec_onnx(const std::string &t) { return "rec_" + t + "_fp16.onnx"; }
 inline std::string det_plan(const std::string &t) { return "det_" + t + "_fp16.plan"; }
-inline std::string rec_logits_plan(const std::string &t) { return "rec_" + t + "_logits_fp16.plan"; }
+// OCRia-nano-1's Latin recognizer (--rec-model nano; rec_batcher.h): published only as a QDQ INT8 ONNX and built as
+// shipped (explicit INT8). One grey channel at height 48, widths up to kNanoRecMaxW, CTC step 4 columns, outputs
+// ids + conf; its own character set (JSON list, class i + 1 = chars[i], 0 = blank). Recognizer only: detection
+// keeps its PP-OCRv6 tier.
+inline constexpr const char *kNanoRec = "nano";
+inline constexpr const char *kNanoRecOnnx = "nano/rec_latin.onnx";
+inline constexpr const char *kNanoRecPlan = "rec_nano_int8.plan";
+inline constexpr const char *kNanoRecCharset = "nano/rec_latin.charset.json";
+inline constexpr int kNanoRecMaxW = 1920;
+inline bool det_tier_ok(const std::string &t) { return t == "tiny" || t == "small" || t == "medium"; }
+inline bool rec_tier_ok(const std::string &t) { return det_tier_ok(t) || t == kNanoRec; }
+inline std::string rec_logits_plan(const std::string &t) {
+  return t == kNanoRec ? kNanoRecPlan : "rec_" + t + "_logits_fp16.plan";
+}
 inline std::string rec_probs_plan(const std::string &t) { return "rec_" + t + "_fp16.plan"; }
 // The small-print recognizer (ModelConfig::fine_tier): the logits plan with a smaller profile, up to
 // kSmallPrintBatch x kSmallPrintWidth, so its activation arena is an eighth of the default plan's.
 inline constexpr int kSmallPrintBatch = 8, kSmallPrintWidth = 2048;
 inline std::string rec_small_print_plan(const std::string &t) { return "rec_" + t + "_logits_sp_fp16.plan"; }
-inline std::string rec_keys(const std::string &t) { return t == "tiny" ? "keys_tiny.txt" : "keys_small.txt"; }
+inline std::string rec_keys(const std::string &t) {
+  return t == kNanoRec ? kNanoRecCharset : t == "tiny" ? "keys_tiny.txt" : "keys_small.txt";
+}
 // D-FINE layout, built with an all-FP16 backbone (PlanSpec::fp16_scopes).
 inline constexpr const char *kLayoutPlan = "dfine_960_fp16bb.plan";
 // PP-DocLayoutV4, the V4 pipeline's layout engine (layout_v4.h; ModelConfig::layout == "v4"): 800 x 800 stretched

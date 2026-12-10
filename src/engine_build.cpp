@@ -426,6 +426,16 @@ std::vector<PlanSpec> make_specs() {
     for (const auto &g : graphs) rec.profiles.push_back({fixed("x", {g[0], 3, 48, g[1]})});
     s.push_back(rec);
   }
+  // OCRia-nano rec (--rec-model nano): the shipped QDQ INT8 ONNX, one profile up to 32 x 1920 (the column budget
+  // packs at most 8192 columns per batch, as for PP-OCR).
+  {
+    PlanSpec rec{kNanoRecOnnx, kNanoRecPlan, ModelGroup::kOcr,
+                 {{{"x", {1, 1, 48, 128}, {16, 1, 48, 512}, {32, 1, 48, kNanoRecMaxW}}}}};
+    rec.ocr_tier = kNanoRec;
+    rec.ocr_rec = true;
+    rec.variant = "logits";
+    s.push_back(rec);
+  }
   // D-FINE layout: batch 1 (fastest here, smallest arena), fixed 960 letterbox.
   //
   // Its ONNX keeps every backbone BatchNorm / learnable-affine op in FP32 between FP16 convs:
@@ -539,6 +549,7 @@ const std::vector<ModelAsset> &model_assets() {
   static const std::vector<ModelAsset> assets = {{"keys_tiny.txt", ModelGroup::kOcr, "tiny"},
                                                  {"keys_small.txt", ModelGroup::kOcr, "small"},
                                                  {"keys_small.txt", ModelGroup::kOcr, "medium"},
+                                                 {kNanoRecCharset, ModelGroup::kOcr, kNanoRec},
                                                  {"formula/tokenizer.json", ModelGroup::kFormula},
                                                  {kRouterVocab, ModelGroup::kOcr, "", true}};
   return assets;

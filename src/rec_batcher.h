@@ -13,7 +13,13 @@
 // The plan outputs FP16 logits (PlanSpec::logits_output): the engine's softmax over
 // 18,385 classes and its FP32 output were 20% of the engine time plus an FP32 argmax
 // pass; cuda_argmax_logits takes the argmax and the softmax maximum in one FP16 pass.
+//
+// The same batching runs OCRia-nano-1's Latin recogniser (--rec-model nano), told apart at load() by its outputs:
+// ids + conf (argmax and softmax maximum per CTC step, in the model) instead of logits; one grey input channel
+// (x/127.5 - 1, padded white); a CTC step every 4 columns instead of 8; widths in multiples of 128 up to 1920; a
+// JSON character set (class i + 1 = chars[i]). Steps past a line's own width are not decoded (as liteparse).
 
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <utility>
@@ -59,6 +65,13 @@ class RecBatcher final : public TextRecognizer {
   hp::core::CudaHostPtr<float> h_score_;
   hp::core::CudaHostPtr<int> h_idx_;
   size_t in_cap_ = 0, rows_cap_ = 0;
+  // The model's form (load()): PP-OCR logits (3 channels, step 8, widths in 32s) or OCRia-nano ids + conf.
+  bool ids_out_ = false, ids64_ = false;  // ids + conf outputs; ids as int64 (else int32)
+  int in_ch_ = 3, stride_ = 8, wmul_ = 32;
+  std::string in_name_;
+  hp::core::CudaPtr<int64_t> d_ids64_;
+  hp::core::CudaHostPtr<int64_t> h_ids64_;
+  [[nodiscard]] int pad_width(int w) const { return std::max(wmul_ == 32 ? 48 : wmul_, (w + wmul_ - 1) / wmul_ * wmul_); }
 
   // The enqueued work, for collect(). Batch lines [beg, end) index piece_.
   struct Batch {

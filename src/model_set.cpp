@@ -81,6 +81,8 @@ ModelSet::ModelSet(const ModelConfig &cfg) : cfg_(cfg) {
     load_times_.det_ms = ms_since(t);
     mark(load_times_.det_mib);
     t = Clock::now();
+    if (cfg_.rec_tier == kNanoRec && cfg_.rec == RecMode::kWidthBucket)
+      throw std::runtime_error("--rec-model nano runs with --rec budget only");
     rec_ = load_text_recognizer(
         cfg_.rec, d + "/" + (cfg_.rec == RecMode::kWidthBucket ? rec_probs_plan(cfg_.rec_tier) : rec_logits_plan(cfg_.rec_tier)),
         d + "/" + rec_keys(cfg_.rec_tier), ocr_stream_);
@@ -89,7 +91,7 @@ ModelSet::ModelSet(const ModelConfig &cfg) : cfg_(cfg) {
       if (!fine_det_->load(d + "/" + det_plan(cfg_.fine_tier), cfg_.det_max_side))
         throw std::runtime_error("det load failed: " + d + "/" + det_plan(cfg_.fine_tier));
     }
-    if (!cfg_.fine_tier.empty() && cfg_.fine_tier != cfg_.rec_tier)
+    if (!cfg_.fine_tier.empty() && cfg_.fine_tier != cfg_.rec_tier && cfg_.rec_tier != kNanoRec)
       fine_rec_ = load_text_recognizer(RecMode::kColumnBudget, d + "/" + rec_small_print_plan(cfg_.fine_tier),
                                        d + "/" + rec_keys(cfg_.fine_tier), ocr_stream_, kSmallPrintBatch,
                                        kSmallPrintWidth);

@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "doc_assembly.h"
+#include "engine_build.h"
 #include "engine.h"
 #include "model_store.h"
 #include "page_json.h"
@@ -57,7 +58,8 @@ constexpr const char *kUsage =
     "                         all: OCR every page; none: text layer + layout only\n"
     "  --dpi N                render DPI for pages that need OCR (150)\n"
     "  --det-model M          PP-OCRv6 text detector: tiny (default) | small | medium\n"
-    "  --rec-model M          PP-OCRv6 text recognizer: tiny (default) | small | medium\n"
+    "  --rec-model M          text recognizer: tiny (default) | small | medium (PP-OCRv6) |\n"
+    "                         nano (OCRia-nano-1 Latin, INT8; non-Latin lines: script router)\n"
     "  --ocr-model M          both of the above\n"
     "  --det-side N           text-detection input, longest side in pixels (1600, max 1600)\n"
     "  --small-text-model M   det + rec tier for pages of small print (most lines at most\n"
@@ -167,7 +169,8 @@ Args parse_args(int argc, char **argv) {
     else if (k == "--prepare-models") a.prepare_only = true;
     else if (k == "--ocr-model" || k == "--det-model" || k == "--rec-model") {
       const std::string v = next();
-      if (v != "tiny" && v != "small" && v != "medium") throw std::runtime_error(k + " tiny|small|medium");
+      if (k == "--rec-model" ? !hp::rec_tier_ok(v) : !hp::det_tier_ok(v))
+        throw std::runtime_error(k + (k == "--rec-model" ? " tiny|small|medium|nano" : " tiny|small|medium"));
       if (k != "--rec-model") a.engine.models.det_tier = v;
       if (k != "--det-model") a.engine.models.rec_tier = v;
     }
