@@ -77,11 +77,13 @@ std::vector<Table> run_framed(TableNet &net, const std::vector<Unit> &units, dou
   for (const Unit &u : units)
     ubox.push_back({static_cast<float>(u.pbox[0]), static_cast<float>(u.pbox[1]), static_cast<float>(u.pbox[2]),
                     static_cast<float>(u.pbox[3])});  // as features.cpp f32box
-  const ImgInput ii = image_boxes(img, units);
+  // The model's canvas: the (turned) 1024 page image area-resampled to the plan's side (v1.5: 768), as liteparse.
+  const PageImage sized = to_side(img, net.side());
+  const ImgInput ii = image_boxes(sized, units, net.side());
   if (stats) stats->features_ms += ms_since(t), stats->units += static_cast<int>(n);
   t = Clock::now();
   // Pair rule features and the image canvas are built on the GPU (TableNet::forward).
-  Logits l = net.forward(feats, static_cast<int>(n), ubox, rules, img, ii, stream);
+  Logits l = net.forward(feats, static_cast<int>(n), ubox, rules, sized, ii, stream);
   if (stats) stats->net_ms += ms_since(t);
   t = Clock::now();
   std::vector<bool> minor(n);

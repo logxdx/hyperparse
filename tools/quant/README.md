@@ -36,5 +36,9 @@ On TensorRT 11.5 (RTX 4050), forward pass incl. copies, ms at N = 64 / 256 / 102
 TensorRT against the FP32 reference: OrderNet FP16 order identical on 290 / 334 pages (INT8 256);
 LayoutNet FP16 tables identical on 92 / 100 OCR pages and 136 / 140 text-layer pages (INT8 54, 124).
 So FP16 is the default for both; INT8 LayoutNet is slower and less accurate than FP16 here.
+LayoutNet v1.5.0 (OCRia-nano-1 1.5.0, 6.28M params, HGNetV2-B0 image branch on a 768 canvas):
+`tablenet15_prep.py` (masks, `order` / `x` outputs pruned, FP16 autocast, metadata kept so `engine_build`
+builds the 768 image profile and TableNet resamples the page image to it).
+
 `order_fp16.onnx` keeps the class head (`/cls/*`) in FP32 (`--nodes_to_exclude '/cls/.*'`): all
 FP16, TensorRT 11.5 fails with a misaligned-address error in a fused kernel.

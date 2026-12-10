@@ -26,9 +26,15 @@ bool TableNet::load(const std::string &plan_path) {
   d_valid_ = hp::core::CudaPtr<float>(2);
   engine_->set_tensor_address("image", d_image_.get());
   engine_->set_tensor_address("valid", d_valid_.get());
-  if (!engine_->set_input_shape("image", dims({1, 1, kImgSide, kImgSide})) ||
-      !engine_->set_input_shape("valid", dims({1, 2})))
-    return false;
+  // The canvas side the plan was built for (engine_build: v1.0.1 1024, v1.5 768): the image profile is fixed, so
+  // only that side's shape is accepted.
+  side_ = 0;
+  for (int s : {kImgSide, 768})
+    if (engine_->set_input_shape("image", dims({1, 1, s, s}))) {
+      side_ = s;
+      break;
+    }
+  if (side_ == 0 || !engine_->set_input_shape("valid", dims({1, 2}))) return false;
   d_px_.reset(static_cast<size_t>(kImgSide) * kImgSide);
   reserve(256);
   return true;
@@ -95,10 +101,10 @@ Logits TableNet::forward(const std::vector<float> &feats, int n, const std::vect
     CUDA_CHECK(cudaMemcpyAsync(d_rules_.get() + nh * 3, rules.v.data(), nv * 3 * sizeof(float), cudaMemcpyHostToDevice, stream));
   launch_pair_rule_features(d_ubox_.get(), n, d_rules_.get(), static_cast<int>(nh), d_rules_.get() + nh * 3,
                             static_cast<int>(nv), d_pairf_.get(), stream);
-  const int iw = std::min(im.w, kImgSide), ih = std::min(im.h, kImgSide);
+  const int iw = std::min(im.w, side_), ih = std::min(im.h, side_);
   CUDA_CHECK(cudaMemcpy2DAsync(d_px_.get(), static_cast<size_t>(iw), im.px.data(), static_cast<size_t>(im.w),
                                static_cast<size_t>(iw), static_cast<size_t>(ih), cudaMemcpyHostToDevice, stream));
-  launch_canvas(d_px_.get(), iw, ih, kImgSide, d_image_.get(), stream);
+  launch_canvas(d_px_.get(), iw, ih, side_, d_image_.get(), stream);
   return run(n, img, stream);
 }
 

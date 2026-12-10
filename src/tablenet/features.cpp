@@ -257,25 +257,36 @@ PageImage page_image(const std::vector<uint8_t> &grey, int w, int h, float px_pe
   return im;
 }
 
-ImgInput image_input(const PageImage &im, const std::vector<Unit> &units) {
-  ImgInput in = image_boxes(im, units);
-  in.canvas.assign(static_cast<size_t>(kImgSide) * kImgSide, 0.f);
-  for (int y = 0; y < std::min(im.h, kImgSide); ++y)
-    for (int x = 0; x < std::min(im.w, kImgSide); ++x)
-      in.canvas[static_cast<size_t>(y) * kImgSide + x] = (255.f - static_cast<float>(im.px[static_cast<size_t>(y) * im.w + x])) / 255.f;
+PageImage to_side(const PageImage &im, int side) {
+  if (im.w <= 0 || im.h <= 0 || side >= std::max(im.w, im.h)) return im;
+  const float s = static_cast<float>(side) / static_cast<float>(std::max(im.w, im.h));
+  PageImage out;
+  out.w = std::clamp(static_cast<int>(std::round(static_cast<float>(im.w) * s)), 8, side);
+  out.h = std::clamp(static_cast<int>(std::round(static_cast<float>(im.h) * s)), 8, side);
+  out.px = resample_area(im.px, im.w, im.h, out.w, out.h);
+  out.k = im.k * s;
+  return out;
+}
+
+ImgInput image_input(const PageImage &im, const std::vector<Unit> &units, int side) {
+  ImgInput in = image_boxes(im, units, side);
+  in.canvas.assign(static_cast<size_t>(side) * side, 0.f);
+  for (int y = 0; y < std::min(im.h, side); ++y)
+    for (int x = 0; x < std::min(im.w, side); ++x)
+      in.canvas[static_cast<size_t>(y) * side + x] = (255.f - static_cast<float>(im.px[static_cast<size_t>(y) * im.w + x])) / 255.f;
   return in;
 }
 
-ImgInput image_boxes(const PageImage &im, const std::vector<Unit> &units) {
+ImgInput image_boxes(const PageImage &im, const std::vector<Unit> &units, int side) {
   ImgInput in;
-  const float f = im.k / static_cast<float>(kImgSide);
+  const float f = im.k / static_cast<float>(side);
   for (const Unit &u : units) {
     const auto b = f32box(u.pbox);
     in.boxes.push_back({std::clamp(b[0] * f, 0.f, 1.f), std::clamp(b[1] * f, 0.f, 1.f), std::clamp(b[2] * f, 0.f, 1.f),
                         std::clamp(b[3] * f, 0.f, 1.f)});
   }
-  in.valid[0] = static_cast<float>(im.w) / static_cast<float>(kImgSide);
-  in.valid[1] = static_cast<float>(im.h) / static_cast<float>(kImgSide);
+  in.valid[0] = static_cast<float>(im.w) / static_cast<float>(side);
+  in.valid[1] = static_cast<float>(im.h) / static_cast<float>(side);
   return in;
 }
 
