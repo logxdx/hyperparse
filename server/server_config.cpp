@@ -51,6 +51,8 @@ constexpr const char *kUsage =
     "  --det-side N           text-detection input, longest side in pixels (1600, max 1600)\n"
     "  --small-text-model M   det + rec tier for pages of small print (most lines at most\n"
     "                         --small-text-pt high): none | tiny | small | medium (none)\n"
+    "  --small-text-det M     detector tier of the small-print pass: none (re-read the default\n"
+    "                         detector's lines) | tiny | small | medium (the --small-text-model tier)\n"
     "  --small-text-pt N      small-print line height, points (10.5)\n"
     "  --rec budget|bucket    recognizer batching (budget)\n"
     "  --no-scripts           don't load the script router (Indra OCR's recognizers for\n"
@@ -99,7 +101,7 @@ const std::vector<std::string> kValueFlags = {
     "--host",       "--port",     "--io-threads", "--max-queue", "--queue-timeout-ms", "--max-body-mb", "--max-pages",
     "--shutdown-grace", "--idle-unload", "--models", "--workers",  "--det-side",         "--rec",
     "--concurrent-docs", "--assembly-threads", "--gpu-memory", "--ocr-model", "--det-model", "--rec-model",
-    "--small-text-model", "--small-text-pt", "--table-model", "--layout-model"};
+    "--small-text-model", "--small-text-det", "--small-text-pt", "--table-model", "--layout-model"};
 const std::vector<std::string> kSwitches = {"--prepare-only", "--no-warmup", "--no-ocr", "--no-formula", "--no-tables", "--no-ordernet", "--no-scripts"};
 
 }  // namespace
@@ -169,6 +171,11 @@ ServerConfig parse_server_config(int argc, char **argv) {
       const std::string v = next();
       if (v != "none" && v != "tiny" && v != "small" && v != "medium") throw std::runtime_error(k + " none|tiny|small|medium");
       c.engine.models.fine_tier = v == "none" ? "" : v;
+    }
+    else if (k == "--small-text-det") {
+      const std::string v = next();
+      if (v != "none" && v != "tiny" && v != "small" && v != "medium") throw std::runtime_error(k + " none|tiny|small|medium");
+      c.engine.models.fine_det = v;
     }
     else if (k == "--small-text-pt") c.engine.models.fine_pt = std::stof(next());
     else if (k == "--prepare-only") c.prepare_only = true;

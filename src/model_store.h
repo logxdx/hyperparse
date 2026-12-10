@@ -18,7 +18,8 @@ struct ModelNeeds {
   bool rec_probs = false;  // the width-bucket recogniser's softmax plan instead of the logits plan
   std::string det_tier = "tiny";  // PP-OCRv6 text detector: tiny | small | medium
   std::string rec_tier = "tiny";  // PP-OCRv6 text recognizer: tiny | small | medium
-  std::string fine_tier = {};     // det + rec tier for pages of small print (ModelConfig::fine_tier); "" = none
+  std::string fine_tier = {};     // rec tier for pages of small print (ModelConfig::fine_tier); "" = none
+  std::string fine_det_tier = {}; // det tier for pages of small print (fine_det_tier()); "" = none
   std::string layout = "dfine";   // layout engine: dfine | v4 (ModelConfig::layout)
 };
 

@@ -89,7 +89,7 @@ bool needed(const PlanSpec &s, const ModelNeeds &n) {
   if (s.small_print)  // the small-print recognizer, or PP-OCR tiny beside nano (model_set.cpp)
     return !n.rec_probs && (n.rec_tier == kNanoRec ? s.ocr_tier == "tiny" : s.ocr_tier == n.fine_tier && n.fine_tier != n.rec_tier);
   if (!s.ocr_tier.empty() && s.ocr_tier != (s.ocr_rec ? n.rec_tier : n.det_tier) &&
-      !(!s.ocr_rec && s.ocr_tier == n.fine_tier))
+      !(!s.ocr_rec && s.ocr_tier == n.fine_det_tier))
     return false;
   if (s.variant.empty()) return true;
   if (s.group == ModelGroup::kOcr) return s.variant == (n.rec_probs ? "probs" : "logits");

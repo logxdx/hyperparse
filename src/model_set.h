@@ -50,6 +50,10 @@ struct ModelConfig {
   // Off by default until approved (2026-12-10: IDL 751 scans word F1 0.8916 with medium vs 0.8635 without, but 18 vs
   // 44 pages/s); --small-text-model medium turns it on. --gpu-memory auto leaves it out unless 1 GiB stays spare.
   std::string fine_tier;
+  // --small-text-det: the detector tier of the small-print pass, "" = fine_tier, "none" = no second detection (the
+  // default detector's lines go to the fine_tier recognizer). IDL 751 scans (word F1, pages/s): pass off 0.8634 / 44;
+  // small rec only 0.8832 / 35; small det + rec 0.8862 / 32; medium rec only 0.8883 / 21; medium det + rec 0.8916 / 18.
+  std::string fine_det;
   float fine_pt = 10.5f;
   bool ocr = true;               // load det + rec; without them, pages without a text layer get layout only
   bool formula = true;           // load PP-FormulaNet-S
@@ -64,12 +68,18 @@ struct ModelConfig {
   std::string layout = "dfine";
 };
 
+// The small-print pass's detector tier ("" = no second detection; ModelConfig::fine_det).
+inline std::string fine_det_tier(const ModelConfig &cfg) {
+  if (cfg.fine_tier.empty() || cfg.fine_det == "none") return "";
+  return cfg.fine_det.empty() ? cfg.fine_tier : cfg.fine_det;
+}
+
 // What prepare_models() must download and build for `cfg`.
 inline ModelNeeds model_needs(const ModelConfig &cfg) {
   return {cfg.ocr,         cfg.formula,          cfg.tables,
           cfg.ordernet && cfg.layout != "v4",
           cfg.rec == RecMode::kWidthBucket,      cfg.det_tier, cfg.rec_tier,
-          cfg.fine_tier, cfg.layout};
+          cfg.fine_tier, fine_det_tier(cfg), cfg.layout};
 }
 
 // Wall time per component while constructing a ModelSet: plan read +

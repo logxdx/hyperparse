@@ -86,10 +86,10 @@ ModelSet::ModelSet(const ModelConfig &cfg) : cfg_(cfg) {
     rec_ = load_text_recognizer(
         cfg_.rec, d + "/" + (cfg_.rec == RecMode::kWidthBucket ? rec_probs_plan(cfg_.rec_tier) : rec_logits_plan(cfg_.rec_tier)),
         d + "/" + rec_keys(cfg_.rec_tier), ocr_stream_);
-    if (!cfg_.fine_tier.empty() && cfg_.fine_tier != cfg_.det_tier) {
+    if (const std::string fd = fine_det_tier(cfg_); !fd.empty() && fd != cfg_.det_tier) {
       fine_det_ = std::make_unique<TextDet>();
-      if (!fine_det_->load(d + "/" + det_plan(cfg_.fine_tier), cfg_.det_max_side))
-        throw std::runtime_error("det load failed: " + d + "/" + det_plan(cfg_.fine_tier));
+      if (!fine_det_->load(d + "/" + det_plan(fd), cfg_.det_max_side))
+        throw std::runtime_error("det load failed: " + d + "/" + det_plan(fd));
     }
     if (!cfg_.fine_tier.empty() && cfg_.fine_tier != cfg_.rec_tier && cfg_.rec_tier != kNanoRec)
       fine_rec_ = load_text_recognizer(RecMode::kColumnBudget, d + "/" + rec_small_print_plan(cfg_.fine_tier),

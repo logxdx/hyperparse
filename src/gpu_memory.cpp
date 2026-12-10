@@ -57,7 +57,8 @@ double estimate_mib(const ModelConfig &c) {
   double mib = m.base + m.layout;
   if (c.ocr) mib += det_mib(c.det_tier) + rec_mib(c.rec_tier) +
                     (!c.fine_tier.empty() && c.fine_tier != c.rec_tier ? rec_sp_mib(c.fine_tier) : 0) +
-                    (!c.fine_tier.empty() && c.fine_tier != c.det_tier ? det_mib(c.fine_tier) : 0) + (c.orient ? m.orient : 0);
+                    (!fine_det_tier(c).empty() && fine_det_tier(c) != c.det_tier ? det_mib(fine_det_tier(c)) : 0) +
+                    (c.orient ? m.orient : 0);
   if (c.formula) mib += m.formula;
   if (c.tables) mib += m.tables;
   if (c.ordernet) mib += m.order;
