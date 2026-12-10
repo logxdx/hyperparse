@@ -1,4 +1,4 @@
-"""LayoutNet v1.5.0 (OCRia-nano-1 1.5.0 tablenet.onnx) -> hp's tablenet_fp16.onnx, as README.md did for v1.0.1:
+"""LayoutNet v1.5.0 (OCRia-nano-1 1.5.0 tablenet.onnx) -> hp's tablenet15_fp16.onnx, as README.md did for v1.0.1:
 the two mask constants -1e9 -> -3e4, the `order` / `x` outputs pruned (hp reads node / pair / cls only; `x` feeds
 liteparse's axial span head, which hp does not port: +0.4 ParseBench tables, 0 elsewhere), ModelOpt autocast FP16
 with FP32 I/O, and the ONNX metadata (`liteparse.tablenet`, whose cfg.img.side = 768 engine_build reads) kept.

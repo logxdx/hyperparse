@@ -104,9 +104,9 @@ inline constexpr const char *kLayoutV4Plan = "layout_v4_800.plan";
 inline constexpr int kLayoutV4Size = 800;
 
 // LayoutNet (OCRia-nano-1's tablenet) and OrderNet (Indra OCR's order), FP16 (made from the FP32 sources
-// tablenet.onnx / order.onnx, tools/quant).
-inline constexpr const char *kTableOnnx = "tablenet_fp16.onnx";
-inline constexpr const char *kTablePlan = "tablenet_fp16.plan";
+// tablenet15.onnx (private repo) / order.onnx, tools/quant). LayoutNet is v1.5.0 (tools/quant/tablenet15_prep.py).
+inline constexpr const char *kTableOnnx = "tablenet15_fp16.onnx";
+inline constexpr const char *kTablePlan = "tablenet15_fp16.plan";
 inline constexpr const char *kOrderOnnx = "order_fp16.onnx";
 inline constexpr const char *kOrderPlan = "order_fp16.plan";
 // Table-cell detector (table_cells.h), FP16; optional (models repo snapshots from before it was added).

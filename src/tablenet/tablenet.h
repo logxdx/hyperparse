@@ -1,6 +1,6 @@
 #pragma once
 // LayoutNet (OCRia-nano-1 tablenet.onnx: 6-layer transformer over text units + CNN image branch;
-// v1.0.1 4.27M params, v1.5.0 6.28M with an HGNetV2-B0 image branch) on TensorRT, FP16 (tablenet_fp16.plan).
+// v1.0.1 4.27M params, v1.5.0 6.28M with an HGNetV2-B0 image branch) on TensorRT, FP16 (tablenet15_fp16.plan).
 // Inputs feats [1,N,68], mask [1,N] bool, pairf [1,N,N,2], image [1,1,S,S] (S = side(): 1024 for v1.0.1, 768 for
 // v1.5), boxes [1,N,4], valid [1,2]; outputs node [1,N,2], pair [1,5,N,N], cls [1,N,13] (v1.5's order / x outputs
 // are pruned from the ONNX, tools/quant). N is dynamic, 2..kMaxUnits (one optimization profile).
