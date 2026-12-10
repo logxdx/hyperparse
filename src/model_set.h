@@ -47,7 +47,7 @@ struct ModelConfig {
   // detected again and read by a larger tier ("" = none; det / rec each only when it differs from their tier).
   // Small print is where the small tiers lose most (olmOCR long_tiny_text, small tier: 80.3 -> 84.8 with the
   // medium detector and recognizer); other pages are left alone, so it costs little on ordinary documents.
-  // Off by default until approved (2026-12-10: IDL 751 scans word F1 0.8916 with medium vs 0.8635 without, but 18 vs
+  // Off by default (user decision 2026-12-10: throughput first; IDL 751 scans word F1 0.8916 with medium vs 0.8635 without, 18 vs
   // 44 pages/s); --small-text-model medium turns it on. --gpu-memory auto leaves it out unless 1 GiB stays spare.
   std::string fine_tier;
   // --small-text-det: the detector tier of the small-print pass, "" = fine_tier, "none" = no second detection (the
