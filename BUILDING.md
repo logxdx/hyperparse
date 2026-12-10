@@ -50,7 +50,7 @@ cmake --install build
 ```
 
 The first configure fetches what the build needs into `build/_deps/`, checking
-each download's SHA-256: run-llama's PDFium build (chromium/8058), the
+each download's SHA-256: run-llama's PDFium build (chromium/8193), the
 nlohmann/json header, and, if TensorRT came from the wheel, its headers. It
 also builds Drogon and jsoncpp as static libraries with `tools/build_drogon.sh`
 (about a minute; `-DHP_SERVER=OFF` skips the server and Drogon). Nothing is

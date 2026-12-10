@@ -101,7 +101,7 @@ find_package(ZLIB REQUIRED)  # PNG encoding of extracted regions (extract.cpp)
 find_package(CURL REQUIRED)  # headers only: libcurl is dlopen'ed for model downloads
 endif()  # NOT HP_CPU_ONLY
 
-# PDFium: run-llama's fork (chromium/8058): the stock API plus per-char char codes
+# PDFium: run-llama's fork (chromium/8193): the stock API plus per-char char codes
 # and the font glyph-name/encoding/ToUnicode queries that glyph recovery uses.
 # -DPDFIUM_DIR= or env PDFIUM_DIR points at an extracted release.
 set(_pdfium_dir ${HP_DEPS}/pdfium)
@@ -111,14 +111,14 @@ endif()
 set(PDFIUM_DIR ${_pdfium_dir} CACHE PATH "PDFium release (include/, lib/libpdfium.so)")
 if(NOT EXISTS ${PDFIUM_DIR}/lib/libpdfium.so)
   if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
-    set(_asset pdfium-linux-arm64 4915b5351640c1eea59e26023e0edcad8433df96dc8f4cb3d645a4d64a178b7c)
+    set(_asset pdfium-linux-arm64 fd2706a65384f997619e02f11c2689bc5624ca66803e019b400d540b7e7d4f75)
   else()
-    set(_asset pdfium-linux-x64 2dd418a8974dbb373ad281f99b6f95ed02e01b1a2bb2e05e772c80b7587577b5)
+    set(_asset pdfium-linux-x64 710f32f225a40161fe08d0abadb900661a85a7995ce618d7e56825ec6521df75)
   endif()
   list(GET _asset 0 _name)
   list(GET _asset 1 _sha)
   message(STATUS "Fetching PDFium (${_name}) into ${PDFIUM_DIR}")
-  file(DOWNLOAD https://github.com/run-llama/pdfium-binaries/releases/download/chromium%2F8058/${_name}.tgz
+  file(DOWNLOAD https://github.com/run-llama/pdfium-binaries/releases/download/chromium%2F8193/${_name}.tgz
        ${HP_DEPS}/${_name}.tgz EXPECTED_HASH SHA256=${_sha} TLS_VERIFY ON)
   file(ARCHIVE_EXTRACT INPUT ${HP_DEPS}/${_name}.tgz DESTINATION ${PDFIUM_DIR})
 endif()
@@ -262,12 +262,12 @@ target_compile_options(hp_core PRIVATE
 add_executable(hyperparse src/hyperparse.cpp)
 target_link_libraries(hyperparse PRIVATE hp_core)
 target_compile_options(hyperparse PRIVATE -O3 -march=native -Wall -Wextra)
-set_target_properties(hyperparse PROPERTIES BUILD_RPATH "${TRT_LIB_DIR};${PDFIUM_DIR}/lib")
+set_target_properties(hyperparse PROPERTIES BUILD_RPATH "${PDFIUM_DIR}/lib;${TRT_LIB_DIR}")
 
 add_executable(crop_batch_test tests/crop_batch_test.cu)
 target_link_libraries(crop_batch_test PRIVATE hp_core)
 target_compile_options(crop_batch_test PRIVATE -O3 --use_fast_math)
-set_target_properties(crop_batch_test PROPERTIES BUILD_RPATH "${TRT_LIB_DIR};${PDFIUM_DIR}/lib")
+set_target_properties(crop_batch_test PROPERTIES BUILD_RPATH "${PDFIUM_DIR}/lib;${TRT_LIB_DIR}")
 
 add_executable(pdf_chars tests/pdf_chars.cpp)
 target_link_libraries(pdf_chars PRIVATE hp_core)
@@ -278,77 +278,77 @@ target_compile_options(merge_rects_test PRIVATE -O2 -Wall -Wextra)
 
 add_executable(formula_golden_test tests/formula_golden_test.cpp)
 target_link_libraries(formula_golden_test PRIVATE hp_core)
-set_target_properties(formula_golden_test PROPERTIES BUILD_RPATH "${TRT_LIB_DIR};${PDFIUM_DIR}/lib")
+set_target_properties(formula_golden_test PROPERTIES BUILD_RPATH "${PDFIUM_DIR}/lib;${TRT_LIB_DIR}")
 
 add_executable(formula_bench tests/formula_bench.cpp)
 target_link_libraries(formula_bench PRIVATE hp_core)
 target_compile_options(formula_bench PRIVATE -O3)
-set_target_properties(formula_bench PROPERTIES BUILD_RPATH "${TRT_LIB_DIR};${PDFIUM_DIR}/lib")
+set_target_properties(formula_bench PROPERTIES BUILD_RPATH "${PDFIUM_DIR}/lib;${TRT_LIB_DIR}")
 
 add_executable(render_pool_test tests/render_pool_test.cpp)
 target_link_libraries(render_pool_test PRIVATE hp_core)
-set_target_properties(render_pool_test PROPERTIES BUILD_RPATH "${TRT_LIB_DIR};${PDFIUM_DIR}/lib")
+set_target_properties(render_pool_test PROPERTIES BUILD_RPATH "${PDFIUM_DIR}/lib;${TRT_LIB_DIR}")
 
 add_executable(tablenet_gpu_inputs_test tests/tablenet_gpu_inputs_test.cu)
 target_link_libraries(tablenet_gpu_inputs_test PRIVATE hp_core)
-set_target_properties(tablenet_gpu_inputs_test PROPERTIES BUILD_RPATH "${TRT_LIB_DIR};${PDFIUM_DIR}/lib")
+set_target_properties(tablenet_gpu_inputs_test PROPERTIES BUILD_RPATH "${PDFIUM_DIR}/lib;${TRT_LIB_DIR}")
 add_executable(step34_bench tests/step34_bench.cu)
 target_link_libraries(step34_bench PRIVATE hp_core)
-set_target_properties(step34_bench PROPERTIES BUILD_RPATH "${TRT_LIB_DIR};${PDFIUM_DIR}/lib")
+set_target_properties(step34_bench PROPERTIES BUILD_RPATH "${PDFIUM_DIR}/lib;${TRT_LIB_DIR}")
 add_executable(rec_engine_bench tests/rec_engine_bench.cpp)
 target_link_libraries(rec_engine_bench PRIVATE hp_core)
 target_compile_options(rec_engine_bench PRIVATE -O2 -Wall -Wextra)
-set_target_properties(rec_engine_bench PROPERTIES BUILD_RPATH "${TRT_LIB_DIR};${PDFIUM_DIR}/lib")
+set_target_properties(rec_engine_bench PROPERTIES BUILD_RPATH "${PDFIUM_DIR}/lib;${TRT_LIB_DIR}")
 add_executable(resize_check tests/resize_check.cpp)
 target_link_libraries(resize_check PRIVATE hp_core)
-set_target_properties(resize_check PROPERTIES BUILD_RPATH "${TRT_LIB_DIR};${PDFIUM_DIR}/lib")
+set_target_properties(resize_check PROPERTIES BUILD_RPATH "${PDFIUM_DIR}/lib;${TRT_LIB_DIR}")
 add_executable(table_cells_test tests/table_cells_test.cpp)
 target_link_libraries(table_cells_test PRIVATE hp_core)
 target_compile_options(table_cells_test PRIVATE -O2 -Wall -Wextra)
-set_target_properties(table_cells_test PROPERTIES BUILD_RPATH "${TRT_LIB_DIR};${PDFIUM_DIR}/lib")
+set_target_properties(table_cells_test PROPERTIES BUILD_RPATH "${PDFIUM_DIR}/lib;${TRT_LIB_DIR}")
 
 add_executable(script_text_test tests/script_text_test.cpp)
 target_link_libraries(script_text_test PRIVATE hp_core)
 target_compile_options(script_text_test PRIVATE -O2 -Wall -Wextra)
-set_target_properties(script_text_test PROPERTIES BUILD_RPATH "${TRT_LIB_DIR};${PDFIUM_DIR}/lib")
+set_target_properties(script_text_test PROPERTIES BUILD_RPATH "${PDFIUM_DIR}/lib;${TRT_LIB_DIR}")
 
 add_executable(style_md_test tests/style_md_test.cpp)
 target_link_libraries(style_md_test PRIVATE hp_core)
 target_compile_options(style_md_test PRIVATE -O2 -Wall -Wextra)
-set_target_properties(style_md_test PROPERTIES BUILD_RPATH "${TRT_LIB_DIR};${PDFIUM_DIR}/lib")
+set_target_properties(style_md_test PROPERTIES BUILD_RPATH "${PDFIUM_DIR}/lib;${TRT_LIB_DIR}")
 
 add_executable(table_fix_test tests/table_fix_test.cpp)
 target_link_libraries(table_fix_test PRIVATE hp_core)
 target_compile_options(table_fix_test PRIVATE -O2 -Wall -Wextra)
-set_target_properties(table_fix_test PROPERTIES BUILD_RPATH "${TRT_LIB_DIR};${PDFIUM_DIR}/lib")
+set_target_properties(table_fix_test PROPERTIES BUILD_RPATH "${PDFIUM_DIR}/lib;${TRT_LIB_DIR}")
 
 add_executable(tablenet_decode_test tests/tablenet_decode_test.cpp)
 target_link_libraries(tablenet_decode_test PRIVATE hp_core)
 target_compile_options(tablenet_decode_test PRIVATE -O2 -Wall -Wextra)
-set_target_properties(tablenet_decode_test PROPERTIES BUILD_RPATH "${TRT_LIB_DIR};${PDFIUM_DIR}/lib")
+set_target_properties(tablenet_decode_test PROPERTIES BUILD_RPATH "${PDFIUM_DIR}/lib;${TRT_LIB_DIR}")
 
 add_executable(ordernet_parity_test tests/ordernet_parity_test.cpp)
 target_link_libraries(ordernet_parity_test PRIVATE hp_core)
 target_compile_options(ordernet_parity_test PRIVATE -O2 -Wall -Wextra)
-set_target_properties(ordernet_parity_test PROPERTIES BUILD_RPATH "${TRT_LIB_DIR};${PDFIUM_DIR}/lib")
+set_target_properties(ordernet_parity_test PROPERTIES BUILD_RPATH "${PDFIUM_DIR}/lib;${TRT_LIB_DIR}")
 
 add_executable(ordernet_trt_check tests/ordernet_trt_check.cpp)
 target_link_libraries(ordernet_trt_check PRIVATE hp_core)
-set_target_properties(ordernet_trt_check PROPERTIES BUILD_RPATH "${TRT_LIB_DIR};${PDFIUM_DIR}/lib")
+set_target_properties(ordernet_trt_check PROPERTIES BUILD_RPATH "${PDFIUM_DIR}/lib;${TRT_LIB_DIR}")
 
 add_executable(tablenet_parity tests/tablenet_parity.cpp)
 target_link_libraries(tablenet_parity PRIVATE hp_core)
 target_compile_options(tablenet_parity PRIVATE -O2 -Wall -Wextra)
-set_target_properties(tablenet_parity PROPERTIES BUILD_RPATH "${TRT_LIB_DIR};${PDFIUM_DIR}/lib")
+set_target_properties(tablenet_parity PROPERTIES BUILD_RPATH "${PDFIUM_DIR}/lib;${TRT_LIB_DIR}")
 
 add_executable(tex_math_parity tests/tex_math_parity.cpp)
 target_link_libraries(tex_math_parity PRIVATE hp_core)
 target_compile_options(tex_math_parity PRIVATE -O2 -Wall -Wextra)
-set_target_properties(tex_math_parity PROPERTIES BUILD_RPATH "${TRT_LIB_DIR};${PDFIUM_DIR}/lib")
+set_target_properties(tex_math_parity PROPERTIES BUILD_RPATH "${PDFIUM_DIR}/lib;${TRT_LIB_DIR}")
 
 add_executable(engine_lifecycle_test tests/engine_lifecycle_test.cpp)
 target_link_libraries(engine_lifecycle_test PRIVATE hp_core)
-set_target_properties(engine_lifecycle_test PROPERTIES BUILD_RPATH "${TRT_LIB_DIR};${PDFIUM_DIR}/lib")
+set_target_properties(engine_lifecycle_test PROPERTIES BUILD_RPATH "${PDFIUM_DIR}/lib;${TRT_LIB_DIR}")
 
 # HTTP server over Drogon 1.9.12 (static, with jsoncpp): -DDrogon_ROOT= or env
 # Drogon_ROOT points at an install; otherwise tools/build_drogon.sh builds it into
@@ -392,7 +392,7 @@ if(Drogon_FOUND)
   target_include_directories(hyperparse_server PRIVATE ${CMAKE_BINARY_DIR}/generated)
   target_link_libraries(hyperparse_server PRIVATE hp_core Drogon::Drogon)
   target_compile_options(hyperparse_server PRIVATE -O3 -march=native -Wall -Wextra)
-  set_target_properties(hyperparse_server PROPERTIES BUILD_RPATH "${TRT_LIB_DIR};${PDFIUM_DIR}/lib")
+  set_target_properties(hyperparse_server PROPERTIES BUILD_RPATH "${PDFIUM_DIR}/lib;${TRT_LIB_DIR}")
 endif()
 
 # Self-contained install: `cmake --install build` (prefix dist unless --prefix) gives
@@ -456,4 +456,4 @@ endif()
 add_executable(first_page_bench tests/first_page_bench.cpp src/pdf_render.cpp src/text_layer.cpp)
 target_include_directories(first_page_bench PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(first_page_bench PRIVATE hp_core)
-set_target_properties(first_page_bench PROPERTIES BUILD_RPATH "${TRT_LIB_DIR};${PDFIUM_DIR}/lib")
+set_target_properties(first_page_bench PROPERTIES BUILD_RPATH "${PDFIUM_DIR}/lib;${TRT_LIB_DIR}")
