@@ -154,6 +154,9 @@ class ModelSet {
   [[nodiscard]] bool has_fine_det() const { return fine_det_ != nullptr; }
   [[nodiscard]] TextDet &fine_det() { return *fine_det_; }
   [[nodiscard]] TextRecognizer &fine_rec() { return *fine_rec_; }
+  // --rec-model nano: PP-OCRv6 tiny (its small-print plan) for the lines nano is unsure of (ocr_stage.cpp).
+  [[nodiscard]] bool has_pp_rec() const { return pp_rec_ != nullptr; }
+  [[nodiscard]] TextRecognizer &pp_rec() { return *pp_rec_; }
   [[nodiscard]] float fine_pt() const { return cfg_.fine_pt; }
   [[nodiscard]] FormulaRecognizer &formula() { return *formula_; }
   [[nodiscard]] cudaStream_t ocr_stream() const { return ocr_stream_; }
@@ -174,6 +177,7 @@ class ModelSet {
   CropBatch det_crops_;
   std::unique_ptr<TextRecognizer> rec_;
   std::unique_ptr<TextRecognizer> fine_rec_;  // small print (ModelConfig::fine_tier)
+  std::unique_ptr<TextRecognizer> pp_rec_;    // --rec-model nano: PP-OCR tiny for scripts nano lacks
   std::unique_ptr<TextDet> fine_det_;
   std::unique_ptr<FormulaRecognizer> formula_;
   std::unique_ptr<tn::TableNet> tablenet_;

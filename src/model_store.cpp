@@ -86,7 +86,8 @@ bool needed(ModelGroup g, ModelNeeds n) {
 // A plan is needed when its group is, and (models with alternative plans) it is the chosen one.
 bool needed(const PlanSpec &s, const ModelNeeds &n) {
   if (!needed(s.group, n)) return false;
-  if (s.small_print) return s.ocr_tier == n.fine_tier && n.fine_tier != n.rec_tier && n.rec_tier != kNanoRec && !n.rec_probs;
+  if (s.small_print)  // the small-print recognizer, or PP-OCR tiny beside nano (model_set.cpp)
+    return !n.rec_probs && (n.rec_tier == kNanoRec ? s.ocr_tier == "tiny" : s.ocr_tier == n.fine_tier && n.fine_tier != n.rec_tier);
   if (!s.ocr_tier.empty() && s.ocr_tier != (s.ocr_rec ? n.rec_tier : n.det_tier) &&
       !(!s.ocr_rec && s.ocr_tier == n.fine_tier))
     return false;
@@ -97,7 +98,8 @@ bool needed(const PlanSpec &s, const ModelNeeds &n) {
 }
 
 bool needed(const ModelAsset &a, const ModelNeeds &n) {
-  return needed(a.group, n) && (a.ocr_tier.empty() || a.ocr_tier == n.rec_tier || a.ocr_tier == n.fine_tier);
+  return needed(a.group, n) && (a.ocr_tier.empty() || a.ocr_tier == n.rec_tier || a.ocr_tier == n.fine_tier ||
+                                 (n.rec_tier == kNanoRec && a.ocr_tier == "tiny"));
 }
 
 bool plans_ready(const fs::path &dir, ModelNeeds n) {

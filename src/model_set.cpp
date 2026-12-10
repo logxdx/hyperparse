@@ -95,6 +95,11 @@ ModelSet::ModelSet(const ModelConfig &cfg) : cfg_(cfg) {
       fine_rec_ = load_text_recognizer(RecMode::kColumnBudget, d + "/" + rec_small_print_plan(cfg_.fine_tier),
                                        d + "/" + rec_keys(cfg_.fine_tier), ocr_stream_, kSmallPrintBatch,
                                        kSmallPrintWidth);
+    // OCRia-nano reads Latin only: PP-OCRv6 tiny (the small-print plan, a small arena) reads the lines it is unsure
+    // of, for CJK and the other scripts in PP's dictionary.
+    if (cfg_.rec_tier == kNanoRec)
+      pp_rec_ = load_text_recognizer(RecMode::kColumnBudget, d + "/" + rec_small_print_plan("tiny"), d + "/" + rec_keys("tiny"),
+                                     ocr_stream_, kSmallPrintBatch, kSmallPrintWidth);
     load_times_.rec_ms = ms_since(t);
     mark(load_times_.rec_mib);
     // Page orientation: optional (doc_ori.plan exists only when the models dir carries doc_ori.onnx).
@@ -203,6 +208,7 @@ void ModelSet::warmup() {
       const hp::core::GpuImage img{page, static_cast<size_t>(W) * 3, H, W};
       (void)rec_->run(img, boxes, ocr_stream_, false);
       if (fine_rec_) (void)fine_rec_->run(img, boxes, ocr_stream_, false);
+      if (pp_rec_) (void)pp_rec_->run(img, boxes, ocr_stream_, false);
       if (fine_det_) {
         fine_det_->take_input(*det_, ocr_stream_);
         (void)fine_det_->run(ocr_stream_);

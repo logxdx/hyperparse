@@ -8,6 +8,7 @@
 
 #include "core/common/cuda/cuda_check.h"
 #include "script.h"
+#include "script_text.h"
 
 namespace hp {
 namespace {
@@ -27,6 +28,8 @@ constexpr float kMinRecConfidence = 0.1f;
 constexpr int kMinCharsForScript = 100;
 // OCR lines with at most this many CJK characters on a mostly non-CJK page are read again without CJK (finish_ocr).
 constexpr int kMaxStrayCjk = 3;
+// --rec-model nano: lines nano reads with a confidence under this are read by PP-OCR tiny too (finish_ocr).
+constexpr float kNanoUnsure = 0.9f;
 
 bool non_cjk_page(const PageText &pt) {
   int chars = 0;
@@ -218,6 +221,18 @@ void launch_rec(ModelSet &m, OcrJob &job, const PageText &pt, const Route &rt) {
   job.out.rec_ms += ms_since(t_rec);
 }
 
+namespace {
+// The page's recognised CJK characters and other letters / digits (the page votes in finish_ocr).
+void count_letters(const std::vector<std::pair<std::string, float>> &texts, int &cjk, int &other) {
+  for (const auto &t : texts)
+    for (size_t k = 0; k < t.first.size();) {
+      const char32_t c = next_codepoint(t.first, k);
+      if (is_cjk(c)) ++cjk;
+      else if ((c >= U'0' && c <= U'9') || (c >= U'A' && c <= U'Z') || (c >= U'a' && c <= U'z') || c >= 0xC0) ++other;
+    }
+}
+}  // namespace
+
 OcrPageResult finish_ocr(ModelSet &m, OcrJob &job) {
   const auto t_rec = Clock::now();
   std::vector<std::pair<std::string, float>> texts(job.keep.size());
@@ -239,18 +254,57 @@ OcrPageResult finish_ocr(ModelSet &m, OcrJob &job) {
     }
   }
   OcrPageResult out = std::move(job.out);
+  // OCRia-nano reads Latin only (--rec-model nano): the lines it is unsure of are read by PP-OCRv6 tiny too, and
+  // PP's reading replaces nano's where its letters are in another script (Han, kana, Hangul, Cyrillic, ...). A Latin
+  // line keeps nano's reading: nano reads Latin better (IDL word F1 0.915 vs 0.892), even where it is unsure.
+  // A page whose letters are then mostly CJK is a CJK page: PP reads all its lines and every line keeps PP's reading,
+  // as without nano (nano's few CJK characters and the lines it read confidently made Chinese pages worse:
+  // OmniDocBench simplified Chinese text edit 0.183 -> 0.257 with the line rule alone).
+  if (m.has_pp_rec()) {
+    const hp::core::GpuImage img{const_cast<uint8_t *>(job.page), static_cast<size_t>(job.g.w) * 3, job.g.h, job.g.w};
+    std::vector<std::pair<std::string, float>> ppt(texts.size());
+    TextRecognizer::Positions ppp(texts.size());
+    std::vector<char> pp_read(texts.size(), 0);
+    auto read_pp = [&](const std::vector<size_t> &idx) {
+      std::vector<hp::core::Box> boxes;
+      for (const size_t i : idx) boxes.push_back(job.keep[i]);
+      auto t = m.pp_rec().run(img, boxes, m.ocr_stream(), /*no_cjk=*/false);
+      auto p = m.pp_rec().take_positions();
+      for (size_t k = 0; k < idx.size() && k < t.size(); ++k) {
+        ppt[idx[k]] = std::move(t[k]);
+        if (k < p.size()) ppp[idx[k]] = std::move(p[k]);
+        pp_read[idx[k]] = 1;
+      }
+      out.pp_reads += static_cast<int>(idx.size());
+    };
+    std::vector<size_t> sel;
+    for (size_t i = 0; i < texts.size(); ++i)
+      if (texts[i].second < kNanoUnsure) sel.push_back(i);
+    if (!sel.empty()) read_pp(sel);
+    for (const size_t i : sel) {
+      const std::string s = main_script(ppt[i].first);
+      if (s == "LATIN" || s == "COMMON") continue;
+      texts[i] = ppt[i], pos[i] = ppp[i];
+      ++out.pp_lines;
+    }
+    int cjk = 0, other = 0;
+    count_letters(texts, cjk, other);
+    if (cjk > other) {
+      std::vector<size_t> rest;
+      for (size_t i = 0; i < texts.size(); ++i)
+        if (!pp_read[i]) rest.push_back(i);
+      if (!rest.empty()) read_pp(rest);
+      for (size_t i = 0; i < texts.size(); ++i) texts[i] = std::move(ppt[i]), pos[i] = std::move(ppp[i]);
+      ++out.pp_pages;
+    }
+  }
   // Page vote (script.h): when most of the page's recognised letters are not CJK, a line with a few CJK characters
   // holds misread glyphs - PP-OCRv6's dictionary is 86% CJK, so a '=' reads as 二, '+' as 十, a smudged '.' as 号
   // ("19号2" in a table of an English scan). Such lines (at most kMaxStrayCjk CJK characters; a real CJK passage
   // on the page is longer) are read again without the CJK classes, as text-layer pages already are.
   {
     int cjk = 0, other = 0;
-    for (const auto &t : texts)
-      for (size_t k = 0; k < t.first.size();) {
-        const char32_t c = next_codepoint(t.first, k);
-        if (is_cjk(c)) ++cjk;
-        else if ((c >= U'0' && c <= U'9') || (c >= U'A' && c <= U'Z') || (c >= U'a' && c <= U'z') || c >= 0xC0) ++other;
-      }
+    count_letters(texts, cjk, other);
     if (other > cjk) {
       const hp::core::GpuImage img{const_cast<uint8_t *>(job.page), static_cast<size_t>(job.g.w) * 3, job.g.h, job.g.w};
       for (const bool fine : {false, true}) {

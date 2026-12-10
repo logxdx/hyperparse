@@ -238,6 +238,20 @@ ScriptRouteStats ScriptRouter::route(const hp::core::GpuImage &page, const std::
     const auto a = hp::core::aabb(boxes[i]);
     bb[i] = {static_cast<float>(a[0]), static_cast<float>(a[1]), static_cast<float>(a[2]), static_cast<float>(a[3])};
   }
+  // A page whose confident Latin readings (hp confidence >= kBaseGate) hold more than 80% of its line width can
+  // keep no replacement: the script vote below needs kPageShare (25%) of the final script width for a foreign
+  // script, and at most the other 20% < 25% of the Latin width could turn foreign. Those lines are not read again
+  // (the base gate), so the whole route (histograms, classifier, Indra reads) is skipped. Latin only: Han / kana
+  // readings are hp's own scripts but the cjk recognizer can still replace them with Hangul.
+  {
+    double all = 0, latin = 0;
+    for (size_t i = 0; i < n; ++i) {
+      const double w = bb[i][2] - bb[i][0];
+      all += w;
+      if (texts[i].second >= kBaseGate && main_script(texts[i].first) == "LATIN") latin += w;
+    }
+    if (latin > 0.8 * all) return st;
+  }
   // Light-on-dark lines (indra rec_preproc.is_dark_line), from the grey histogram of each box.
   std::vector<int> dark(n, 0);
   for (size_t at = 0; at < n; at += kMaxBatch) {
