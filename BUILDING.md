@@ -73,6 +73,15 @@ they run from any directory. `-DHP_LINK_DIR=<dir>` links somewhere else; an
 empty value means no links. A real file is never replaced. If you move
 `dist/`, re-run the install so the links follow.
 
+To keep one copy of TensorRT for several tools (oxr installs the same way with
+`-DOXR_TRT_SHARED`), configure with `-DHP_TRT_SHARED=~/.local/share/tensorrt`.
+The three TensorRT files then go to `<that dir>/<TensorRT version>/` (e.g.
+`11.5.0/`), the binaries look there first, and the install removes the copies
+an earlier install left in `lib/`, leaving `dist/` at about 20 MB. A tool built
+against a newer TensorRT installs into a new version folder, so it never
+replaces another tool's copy. Delete a version folder only when no installed
+tool uses it (`ldd <prefix>/bin/<tool> | grep nvinfer`).
+
 The CUDA runtime is linked into the binaries; the NVIDIA driver provides the
 rest. Beyond `dist/`, the binaries use only system libraries: libc and
 libstdc++, plus zlib and libuuid for the server, and libcurl for the first

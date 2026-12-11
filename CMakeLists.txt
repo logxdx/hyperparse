@@ -398,14 +398,25 @@ endif()
 # Self-contained install: `cmake --install build` (prefix dist unless --prefix) gives
 #   <dir>/bin/hyperparse, hyperparse_server   (RUNPATH $ORIGIN/../lib: nothing absolute)
 #   <dir>/lib/                      the TensorRT, ONNX-parser, builder-resource (this GPU) and PDFium libraries
+# With -DHP_TRT_SHARED=<root> (e.g. ~/.local/share/tensorrt) the TensorRT libraries go to <root>/<TensorRT version>
+# instead, one copy shared by every tool installed that way (oxr: -DOXR_TRT_SHARED); the binaries look there first.
+# A TensorRT upgrade lands in a new version folder and leaves the other tools' copy alone.
 # Models come from the Hugging Face cache and the engine cache (model_store.h).
 set(_hp_bins hyperparse)
 if(TARGET hyperparse_server)
   list(APPEND _hp_bins hyperparse_server)
 endif()
-set_target_properties(${_hp_bins} PROPERTIES INSTALL_RPATH "$ORIGIN/../lib")
+set(HP_TRT_SHARED "" CACHE PATH "shared TensorRT library root, e.g. ~/.local/share/tensorrt (empty = <prefix>/lib)")
+if(HP_TRT_SHARED)
+  set(_trt_dest "${HP_TRT_SHARED}/${_trt_ver}")
+  set_target_properties(${_hp_bins} PROPERTIES INSTALL_RPATH "${_trt_dest};$ORIGIN/../lib")
+else()
+  set(_trt_dest lib)
+  set_target_properties(${_hp_bins} PROPERTIES INSTALL_RPATH "$ORIGIN/../lib")
+endif()
 install(TARGETS ${_hp_bins} RUNTIME DESTINATION bin)
 # Each library under its SONAME, resolving the symlink chains of system installs.
+set(_trt_names)
 foreach(_lib ${NVINFER} ${NVONNXPARSER} ${PDFIUM_DIR}/lib/libpdfium.so)
   file(REAL_PATH ${_lib} _real)
   execute_process(COMMAND readelf -d ${_real} OUTPUT_VARIABLE _dyn)
@@ -414,7 +425,12 @@ foreach(_lib ${NVINFER} ${NVONNXPARSER} ${PDFIUM_DIR}/lib/libpdfium.so)
   if(NOT _soname)
     get_filename_component(_soname ${_lib} NAME)
   endif()
-  install(FILES ${_real} DESTINATION lib RENAME ${_soname})
+  if(_lib STREQUAL "${PDFIUM_DIR}/lib/libpdfium.so")
+    install(FILES ${_real} DESTINATION lib RENAME ${_soname})
+  else()
+    install(FILES ${_real} DESTINATION ${_trt_dest} RENAME ${_soname})
+    list(APPEND _trt_names ${_soname})
+  endif()
 endforeach()
 # libnvinfer dlopens its builder resource from its own directory when building
 # engines: ship the one for this GPU (HP_GPU_SM, detected). The 241 MB PTX
@@ -435,7 +451,21 @@ if(NOT _trt_res)
   file(GLOB _trt_res ${TRT_LIB_DIR}/libnvinfer_builder_resource_ptx.so.*)
   message(WARNING "no TensorRT builder resource for sm${HP_GPU_SM} in ${TRT_LIB_DIR}; installing the PTX fallback: ${_trt_res}")
 endif()
-install(FILES ${_trt_res} DESTINATION lib)
+install(FILES ${_trt_res} DESTINATION ${_trt_dest})
+if(HP_TRT_SHARED)
+  # TensorRT copies an earlier self-contained install left in <prefix>/lib: unused now, ~1 GB.
+  foreach(_r ${_trt_res})
+    get_filename_component(_n ${_r} NAME)
+    list(APPEND _trt_names ${_n})
+  endforeach()
+  install(CODE "
+    foreach(_n ${_trt_names})
+      if(EXISTS \"\${CMAKE_INSTALL_PREFIX}/lib/\${_n}\")
+        file(REMOVE \"\${CMAKE_INSTALL_PREFIX}/lib/\${_n}\")
+        message(STATUS \"Removed the old copy \${CMAKE_INSTALL_PREFIX}/lib/\${_n} (TensorRT is in ${_trt_dest})\")
+      endif()
+    endforeach()")
+endif()
 install(FILES ${PDFIUM_DIR}/LICENSE DESTINATION share/licenses/pdfium)
 # Symlinks into a directory on PATH (empty = none). $ORIGIN resolves through the
 # link to <prefix>/bin, so the libraries are still found. Real files are never replaced.
