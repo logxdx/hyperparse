@@ -27,14 +27,15 @@ bool TableNet::load(const std::string &plan_path) {
   engine_->set_tensor_address("image", d_image_.get());
   engine_->set_tensor_address("valid", d_valid_.get());
   // The canvas side the plan was built for (engine_build: v1.0.1 1024, v1.5 768): the image profile is fixed, so
-  // only that side's shape is accepted.
+  // only that side's shape is accepted. TensorRT reports a fixed dimension as is, so it is read from the plan
+  // (probing 1024 first logged a setInputShape error on every v1.5 load).
   side_ = 0;
-  for (int s : {kImgSide, 768})
-    if (engine_->set_input_shape("image", dims({1, 1, s, s}))) {
-      side_ = s;
-      break;
-    }
-  if (side_ == 0 || !engine_->set_input_shape("valid", dims({1, 2}))) return false;
+  const nvinfer1::Dims img = engine_->tensor_shape("image");
+  if (img.nbDims == 4 && img.d[2] == img.d[3] && (img.d[2] == kImgSide || img.d[2] == 768))
+    side_ = static_cast<int>(img.d[2]);
+  if (side_ == 0 || !engine_->set_input_shape("image", dims({1, 1, side_, side_})) ||
+      !engine_->set_input_shape("valid", dims({1, 2})))
+    return false;
   d_px_.reset(static_cast<size_t>(kImgSide) * kImgSide);
   reserve(256);
   return true;
