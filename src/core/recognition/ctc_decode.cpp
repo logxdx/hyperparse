@@ -1,4 +1,5 @@
 #include "core/recognition/ctc_decode.h"
+#include "core/common/log/logger.h"
 
 #include <cstdlib>
 #include <format>
@@ -141,9 +142,7 @@ bool load_label_dict(const std::string &dict_path,
                      std::vector<std::string> &label_list) {
   std::ifstream in(dict_path);
   if (!in) [[unlikely]] {
-    std::cerr << std::format("[Rec] Failed to open dictionary: {}",
-                             dict_path)
-              << '\n';
+    HP_LOG_ERROR("ocr", "cannot open the recognizer dictionary", "path", dict_path);
     return false;
   }
   std::string line;

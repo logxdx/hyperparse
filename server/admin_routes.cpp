@@ -12,6 +12,7 @@
 #include "routes.h"
 #include "core/common/uuid.h"
 #include "core/server/http_responses.h"
+#include "core/common/log/logger.h"
 
 namespace hp::server {
 namespace {
@@ -39,6 +40,20 @@ void register_middleware() {
     }
     // One document takes ~0.1-10 s, so 1 s is a reasonable first retry.
     if (resp->statusCode() == drogon::k503ServiceUnavailable) resp->addHeader("Retry-After", "1");
+    // Refused requests: 4xx -> warning (404 -> debug: browsers probe /favicon.ico), 5xx -> error.
+    if (const int status = static_cast<int>(resp->statusCode()); status >= 400) {
+      std::string code;
+      const std::string_view body(resp->body());
+      if (const size_t at = body.find("\"code\":\""); at != std::string_view::npos) {
+        const size_t from = at + 8, to = body.find('"', from);
+        if (to != std::string_view::npos) code = body.substr(from, to - from);
+      }
+      const auto lvl = status >= 500 ? hp::core::log::Level::Error
+                       : status == 404 ? hp::core::log::Level::Debug
+                                       : hp::core::log::Level::Warning;
+      HP_LOG_RATELIMITED(lvl, "server", "request refused", "method", req->methodString(), "path", req->path(), "status",
+                         status, "code", code, "request_id", req->getHeader("X-Request-Id"));
+    }
     Metrics::instance().record_request(Metrics::route_from_path(req->path()), static_cast<int>(resp->statusCode()),
                                        seconds);
     Metrics::instance().record_request_bytes(req->body().size());

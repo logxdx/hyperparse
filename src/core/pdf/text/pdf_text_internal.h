@@ -141,7 +141,7 @@ struct PdfDocument::Impl {
 
     FPDF_PAGE page = FPDF_LoadPage(doc, page_index);
     if (!page) {
-      HP_LOG_ERROR_RL("pdf_text FPDF_LoadPage failed", "page_index", page_index);
+      HP_LOG_ERROR_RL("pdf", "PDFium cannot load a page", "page_index", page_index);
       return nullptr;
     }
     FPDF_TEXTPAGE tp = FPDFText_LoadPage(page);

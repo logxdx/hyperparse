@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -20,17 +21,19 @@
 #include "assemble.h"
 #include "doc_assembly.h"
 #include "text_layer.h"
+#include "core/common/log/logger.h"
 
 namespace {
 
 constexpr const char *kUsage =
     "hyperparse_cpu: born-digital PDF -> Markdown from the text layer only (CPU build: no GPU, no models)\n"
     "\n"
-    "usage: hyperparse_cpu [--md FILE] [--pages A-B] [--quiet] in.pdf\n"
+    "usage: hyperparse_cpu [--md FILE] [--pages A-B] [--log-level L] in.pdf\n"
     "\n"
     "  --md FILE     Markdown of the whole document (default: standard output)\n"
     "  --pages A-B   only pages A..B (1-based, inclusive; A alone for one page)\n"
-    "  --quiet       no per-document summary on standard error\n"
+    "\n"
+    "%s"
     "\n"
     "Text, inline styles, headings by size, lists and math (TeX and OpenType math fonts -> LaTeX) come from the\n"
     "PDF's text layer. Pages or regions that need OCR (scans, text in images, broken fonts) are not read: the\n"
@@ -40,7 +43,6 @@ constexpr const char *kUsage =
 struct Args {
   std::string in, md;
   int first = 1, last = 1 << 30;
-  bool quiet = false;
 };
 
 Args parse_args(int argc, char **argv) {
@@ -52,7 +54,7 @@ Args parse_args(int argc, char **argv) {
       return argv[++i];
     };
     if (k == "-h" || k == "--help") {
-      std::fputs(kUsage, stdout);
+      std::printf(kUsage, hp::core::log::kUsage);
       std::exit(0);
     } else if (k == "--md") {
       a.md = next();
@@ -62,8 +64,14 @@ Args parse_args(int argc, char **argv) {
       a.first = std::stoi(v.substr(0, dash));
       a.last = dash == std::string::npos ? a.first : std::stoi(v.substr(dash + 1));
       if (a.first < 1 || a.last < a.first) throw std::runtime_error("--pages A-B with 1 <= A <= B");
-    } else if (k == "--quiet") {
-      a.quiet = true;
+    } else if (k == "--quiet" || k == "-q") {
+      hp::core::log::set_level(hp::core::log::Level::Warning);
+    } else if (k == "--verbose" || k == "-v") {
+      hp::core::log::set_level(hp::core::log::Level::Debug);
+    } else if (k == "--log-level") {
+      hp::core::log::set_level_flag(next());
+    } else if (k == "--log-format") {
+      hp::core::log::set_format_flag(next());
     } else if (!k.empty() && k[0] == '-') {
       throw std::runtime_error("unknown option " + k + " (--help)");
     } else if (a.in.empty()) {
@@ -173,15 +181,14 @@ int main(int argc, char **argv) try {
     md << out;
     if (!md) throw std::runtime_error("cannot write " + a.md);
   }
-  if (!a.quiet)
-    std::fprintf(stderr, "%s: %zu pages: %d from the text layer, %d partly (parts need OCR), %d need OCR (skipped); "
-                 "%d furniture blocks left out, %d paragraphs joined across pages\n",
-                 a.in.c_str(), pages.size(), native, partial, skipped, ds.furniture_blocks, ds.joined_paragraphs);
+  HP_LOG_INFO("parse", std::format("{} pages", pages.size()), "file", a.in, "text_layer", native, "partly",
+                partial, "need_ocr_skipped", skipped, "furniture_blocks_left_out", ds.furniture_blocks,
+                "paragraphs_joined_across_pages", ds.joined_paragraphs);
   FPDF_CloseDocument(d.doc);
   d.doc = nullptr;
   FPDF_DestroyLibrary();
   return 0;
 } catch (const std::exception &e) {
-  std::fprintf(stderr, "error: %s\n", e.what());
+  HP_LOG_ERROR("cli", e.what());
   return 1;
 }

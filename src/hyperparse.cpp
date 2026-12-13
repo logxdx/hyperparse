@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <stdexcept>
@@ -22,6 +23,7 @@
 #include "engine.h"
 #include "model_store.h"
 #include "page_json.h"
+#include "core/common/log/logger.h"
 
 namespace {
 
@@ -33,7 +35,7 @@ constexpr const char *kUsage =
     "                  [--no-tables] [--no-ordernet] [--no-scripts] [--ocr none]\n"
     "\n"
     "Parses a PDF on the GPU into layout regions, text lines, tables, formulas (LaTeX) and\n"
-    "Markdown. Results go to --out and/or --md; throughput stats go to stderr.\n"
+    "Markdown. Results go to --out and/or --md; progress and a summary go to stderr (--log-level).\n"
     "\n"
     "Output:\n"
     "  --out FILE             one JSON object per page (layout, lines, formulas, tables, order)\n"
@@ -108,6 +110,8 @@ constexpr const char *kUsage =
     "  HP_V4_INLINE           v4 inline formulas: ocr (default; OCR'd lines only, a text layer\n"
     "                         already has the math as text), all, 0 (off)\n"
     "\n"
+    "%s"
+    "\n"
     "  -h, --help             show this help\n";
 
 int to_int(const std::string &flag, const std::string &v) {
@@ -136,9 +140,13 @@ Args parse_args(int argc, char **argv) {
       return argv[++i];
     };
     if (k == "-h" || k == "--help") {
-      std::fputs(kUsage, stdout);
+      std::printf(kUsage, hp::core::log::kUsage);
       std::exit(0);
-    } else if (k == "--out") a.out = next();
+    } else if (k == "--log-level") hp::core::log::set_level_flag(next());
+    else if (k == "--log-format") hp::core::log::set_format_flag(next());
+    else if (k == "-v" || k == "--verbose") hp::core::log::set_level(hp::core::log::Level::Debug);
+    else if (k == "-q" || k == "--quiet") hp::core::log::set_level(hp::core::log::Level::Warning);
+    else if (k == "--out") a.out = next();
     else if (k == "--md") a.md = next();
     else if (k == "--dpi") a.parse.ocr_dpi = to_int(k, next());
     else if (k == "--det-side") a.engine.models.det_max_side = to_int(k, next());
@@ -202,7 +210,7 @@ Args parse_args(int argc, char **argv) {
     else throw std::runtime_error("more than one input PDF: " + a.pdf + ", " + k + " (see hyperparse --help)");
   }
   if (a.pdf.empty() && !a.prepare_only)
-    throw std::runtime_error(std::string("no input PDF\n\n") + kUsage);
+    throw std::runtime_error("no input PDF (see hyperparse --help)");
   a.engine.models.ocr = a.parse.ocr != hp::OcrMode::kNone;  // don't load det/rec that cannot run
   return a;
 }
@@ -212,7 +220,13 @@ void print_stats(const hp::ParseStats &s, int assembly_threads, const char *orde
   const int ocr_pages = s.routes[hp::kPartial] + s.routes[hp::kFullOcr];
   auto per_ocr = [&](double v) { return ocr_pages ? v / ocr_pages : 0.0; };
   const double parse_ms = s.wall_ms - s.load_ms;
-  std::fprintf(stderr,
+  HP_LOG_INFO("stats", std::format("{} pages in {:.0f} ms = {:.1f} pages/s", s.pages, parse_ms,
+                                   s.pages * 1000.0 / std::max(parse_ms, 1e-3)),
+              "failed", s.failed, "model_load_ms", s.load_ms, "native", s.routes[0], "partial", s.routes[1], "full_ocr",
+              s.routes[2], "tables", s.model_tables + s.cell_tables, "formulas", s.formulas);
+  if (!hp::core::log::enabled(hp::core::log::Level::Debug)) return;
+  char buf[4096];
+  std::snprintf(buf, sizeof buf,
                "%d pages in %.0f ms = %.1f pages/s  (%d failed)%s\n"
                "  routes: %d native, %d partial, %d full OCR | %d lines; OCR recognised %d of %d detected boxes\n"
                "  per page (in workers): text layer + routing %.1f ms, render %.1f ms\n"
@@ -237,6 +251,16 @@ void print_stats(const hp::ParseStats &s, int assembly_threads, const char *orde
                100 * s.render_wait_ms / std::max(parse_ms, 1e-3), s.formula_busy_ms,
                100 * s.formula_busy_ms / std::max(parse_ms, 1e-3), assembly_threads, s.assembly_busy_ms,
                100 * s.assembly_busy_ms / std::max(parse_ms * assembly_threads, 1e-3), s.drain_ms);
+  // One debug line per breakdown row (the first row repeats the summary above).
+  std::string_view rest(buf);
+  rest.remove_prefix(std::min(rest.size(), rest.find('\n') + 1));
+  while (!rest.empty()) {
+    const size_t nl = rest.find('\n');
+    std::string_view row = rest.substr(0, nl);
+    while (!row.empty() && row.front() == ' ') row.remove_prefix(1);
+    if (!row.empty()) HP_LOG_DEBUG("stats", row);
+    rest.remove_prefix(nl == std::string_view::npos ? rest.size() : nl + 1);
+  }
 }
 
 }  // namespace
@@ -256,23 +280,17 @@ int main(int argc, char **argv) try {
   hp::Engine engine(a.engine);  // forks the page workers first
   auto model_info = [&] {
     const auto life = engine.lifecycle();
-    if (a.warmup)
-      std::fprintf(stderr, "models loaded in %.0f ms, warm-up %.0f ms; %d page workers\n", life.last_load_ms,
-                   life.last_warmup_ms, engine.config().workers);
-    else
-      std::fprintf(stderr, "models loaded in %.0f ms during the parse (no warm-up); %d page workers\n",
-                   life.last_load_ms, engine.config().workers);
+    if (a.warmup) HP_LOG_DEBUG("engine", "warm-up", "ms", life.last_warmup_ms);
     const hp::GpuMemoryPlan &g = life.memory;
     std::string left;
-    for (const std::string &x : g.left_out) left += (left.empty() ? "; left out: " : ", ") + x;
-    std::fprintf(stderr, "GPU: %s (sm%d), %.0f of %.0f MiB free before loading; models: %s%s\n", g.gpu.c_str(), g.sm,
-                 g.free_mib, g.total_mib, g.profile.c_str(), left.c_str());
+    for (const std::string &x : g.left_out) left += (left.empty() ? "" : ",") + x;
+    HP_LOG_DEBUG("engine", "GPU", "name", g.gpu, "sm", g.sm, "free_mib", g.free_mib, "total_mib", g.total_mib,
+                 "models", g.profile, "left_out", left.empty() ? std::string("none") : left, "page_workers",
+                 engine.config().workers);
     const hp::ModelLoadTimes &m = life.last_load;
-    std::fprintf(stderr,
-                 "GPU memory (MiB): layout %.0f, det %.0f, rec %.0f, orient %.0f, formula %.0f, tables %.0f, "
-                 "order %.0f, warm-up %.0f\n",
-                 m.layout_mib, m.det_mib, m.rec_mib, m.orient_mib, m.formula_mib, m.tables_mib, m.order_mib,
-                 m.warmup_mib);
+    HP_LOG_DEBUG("engine", "GPU memory per model (MiB)", "layout", m.layout_mib, "det", m.det_mib, "rec", m.rec_mib,
+                 "orient", m.orient_mib, "formula", m.formula_mib, "tables", m.tables_mib, "order", m.order_mib,
+                 "warmup", m.warmup_mib);
   };
   if (a.warmup) {
     engine.warmup();
@@ -297,7 +315,7 @@ int main(int argc, char **argv) try {
   std::vector<std::string> md_pages;
   const hp::ParseStats stats = engine.parse(pdf, a.parse, [&](hp::PageResult &&p) {
     if (!p.ok) {
-      std::fprintf(stderr, "page %d: %s\n", p.page + 1, p.error.c_str());
+      HP_LOG_ERROR("parse", "page failed", "page", p.page + 1, "error", p.error);
       return;
     }
     if (!a.md.empty()) {
@@ -313,13 +331,13 @@ int main(int argc, char **argv) try {
     if (out.is_open()) out << hp::page_to_json(p, false).dump() << '\n';
   });
   if (!a.warmup) model_info();
-  if (a.parse.extract) std::fprintf(stderr, "%d images extracted to %s\n", n_images, ext_dir.c_str());
+  if (a.parse.extract) HP_LOG_INFO("parse", "regions extracted", "images", n_images, "dir", ext_dir.string());
   if (!a.md.empty()) {
     std::ofstream md(a.md);
     md_pages.resize(static_cast<size_t>(std::max(stats.pages, 0)));
     const hp::DocAssemblyStats ds = hp::assemble_document(md_pages);
-    std::fprintf(stderr, "  document: %d furniture blocks left out, %d paragraphs joined across pages\n",
-                 ds.furniture_blocks, ds.joined_paragraphs);
+    HP_LOG_DEBUG("parse", "document assembled", "furniture_blocks_left_out", ds.furniture_blocks,
+                 "paragraphs_joined_across_pages", ds.joined_paragraphs);
     for (int p = 0; p < stats.pages; ++p)
       md << "<!-- page " << p + 1 << " -->\n\n" << (p < static_cast<int>(md_pages.size()) ? md_pages[p] : "") << "\n\n";
   }
@@ -327,6 +345,6 @@ int main(int argc, char **argv) try {
               engine.config().models.layout == "v4" ? "PP-DocLayoutV4" : "OrderNet");
   return 0;
 } catch (const std::exception &e) {
-  std::fprintf(stderr, "error: %s\n", e.what());
+  HP_LOG_ERROR("cli", e.what());
   return 1;
 }

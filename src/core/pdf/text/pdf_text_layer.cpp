@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <climits>
 #include <cstring>
-#include <iostream>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -126,7 +125,7 @@ PdfDocument::PdfDocument(const uint8_t *data, size_t len)
   // page-count guard. Refuse up front instead. PDFs that large are not a
   // real workload for in-process text-layer extraction.
   if (len > static_cast<size_t>(INT_MAX)) {
-    HP_LOG_ERROR("pdf_text PDF body exceeds 2 GiB FPDF limit; rejecting",
+    HP_LOG_ERROR("pdf", "PDF larger than PDFium's 2 GiB limit; rejected",
                    "bytes", len);
     return;  // doc_ stays null -> ok() == false
   }
@@ -135,7 +134,7 @@ PdfDocument::PdfDocument(const uint8_t *data, size_t len)
   std::lock_guard<std::mutex> gl(pdfium_lock());
   doc_ = FPDF_LoadMemDocument(data, static_cast<int>(len), /*password=*/nullptr);
   if (!doc_) {
-    HP_LOG_ERROR_RL("pdf_text FPDF_LoadMemDocument failed",
+    HP_LOG_ERROR_RL("pdf", "PDFium cannot open the document",
                       "err", static_cast<long>(FPDF_GetLastError()));
   }
 }

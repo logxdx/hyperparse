@@ -6,6 +6,7 @@
 #include <clocale>
 #include <cstdio>
 #include <exception>
+#include <format>
 #include <string>
 
 #include "bootstrap.h"
@@ -17,6 +18,7 @@
 int main(int argc, char **argv) try {
   std::setlocale(LC_CTYPE, "C.UTF-8");
   hp::server::ServerConfig cfg = hp::server::parse_server_config(argc, argv);
+  hp::core::log::enable_history(5000);  // GET /logs and the web UI's Logs view
   // Before the Engine: downloads/builds missing models in a child process.
   cfg.engine.models.dir = hp::prepare_models(cfg.engine.models.dir, hp::model_needs(cfg.engine.models));
   if (cfg.prepare_only) {
@@ -30,7 +32,7 @@ int main(int argc, char **argv) try {
   if (cfg.warmup) {
     engine.warmup();  // fail fast on missing/broken models; first request at steady state
     const auto life = engine.lifecycle();
-    HP_LOG_INFO("Models loaded", "load_ms", life.last_load_ms, "warmup_ms", life.last_warmup_ms);
+    HP_LOG_INFO("server", "models loaded", "load_ms", life.last_load_ms, "warmup_ms", life.last_warmup_ms);
   }
   hp::server::tune_glibc_arenas();
 
@@ -40,8 +42,9 @@ int main(int argc, char **argv) try {
   hp::server::register_parse_routes(ctx);
   hp::server::register_model_routes(ctx);
   hp::server::register_ui_routes(ctx);
+  hp::server::register_log_routes(ctx);
 
-  HP_LOG_INFO("hyperparse_server listening", "host", std::string_view(cfg.host), "port", cfg.port, "page_workers",
+  HP_LOG_INFO("server", "listening", "url", std::format("http://{}:{}/ui", cfg.host == "0.0.0.0" ? "localhost" : cfg.host, cfg.port), "host", std::string_view(cfg.host), "port", cfg.port, "page_workers",
                 engine.config().workers, "concurrent_docs", engine.config().concurrent_documents, "max_queue", cfg.max_queue, "idle_unload_s",
                 static_cast<int>(cfg.engine.idle_unload.count() / 1000));
   hp::server::run_http_server(ctx);
@@ -52,6 +55,6 @@ int main(int argc, char **argv) try {
   ctx.cancel = true;
   return 0;
 } catch (const std::exception &e) {
-  std::fprintf(stderr, "%s\n", e.what());
+  HP_LOG_CRITICAL("server", "cannot start", "error", e.what());
   return 1;
 }

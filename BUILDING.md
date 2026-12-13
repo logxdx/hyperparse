@@ -156,3 +156,7 @@ build/engine_lifecycle_test lifecycle <doc.pdf>              # load/unload/idle-
 - **New models on Hugging Face:** run `hf download logxdx/hyperparse-models` to
   update the cached copy. The engines then rebuild on the next start.
 - **Driver update:** nothing to do.
+- **Web UI changes** (`server/ui/src`): the server compiles in `server/ui/dist/index.html`, which is
+  committed, so building hp needs no Node.js. After changing the UI, rebuild that file with Node.js 20+
+  (`cd server/ui && npm ci && npm run build`) and rebuild hp. `npm run dev` serves the UI with live
+  reload at http://localhost:5173, forwarding the API to a server on port 8091 (`HP_API` to change).

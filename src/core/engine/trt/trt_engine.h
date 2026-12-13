@@ -1,7 +1,5 @@
 #pragma once
 
-#include <format>
-#include <iostream>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -10,15 +8,9 @@
 #include <NvInfer.h>
 #include <cuda_runtime.h>
 
-namespace hp::core::engine {
+#include "core/engine/trt/trt_logger.h"
 
-class Logger : public nvinfer1::ILogger {
-  void log(Severity severity, const char *msg) noexcept override {
-    if (severity != Severity::kINFO) {
-      std::cerr << std::format("[TRT] {}", msg) << '\n';
-    }
-  }
-};
+namespace hp::core::engine {
 
 /// TensorRT inference engine wrapper (name-based API, TRT 10+).
 class TrtEngine {

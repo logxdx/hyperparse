@@ -1,4 +1,6 @@
 #include "model_store.h"
+#include <format>
+#include "core/common/log/logger.h"
 
 #include <cuda_runtime.h>
 #include <curl/curl.h>  // types and option constants only: libcurl is dlopen'ed when a download is needed
@@ -349,7 +351,7 @@ fs::path download_snapshot(const fs::path &repo, const std::string &rev) {
     if (const std::string f = s.at("rfilename"); f != "manifest.json") files.push_back(f);
 
   const fs::path snap = repo / "snapshots" / sha;
-  std::fprintf(stderr, "downloading %s@%.12s into %s\n", kModelRepo, sha.c_str(), repo.c_str());
+  HP_LOG_INFO("models", "downloading models", "repo", kModelRepo, "revision", sha.substr(0, 12), "into", repo.string());
   json manifest;
   // What hp uses: the files manifest.json lists, plus the top-level notes (licenses, README).
   // Anything else in the repo (the FP32 sources tablenet.onnx / order.onnx) stays on the Hub.
@@ -372,7 +374,7 @@ fs::path download_snapshot(const fs::path &repo, const std::string &rev) {
       if (!fs::exists(blob)) {
         fs::create_directories(blob.parent_path());
         const std::string size = h.headers.count("x-linked-size") ? h.headers["x-linked-size"] : h.headers["content-length"];
-        std::fprintf(stderr, "  %s (%.1f MB)\n", f.c_str(), size.empty() ? 0.0 : std::stod(size) / 1e6);
+        HP_LOG_INFO("models", "downloading file", "file", f, "mb", size.empty() ? 0.0 : std::stod(size) / 1e6);
         const fs::path tmp = blob.string() + ".incomplete";
         std::FILE *out = std::fopen(tmp.c_str(), "wb");
         if (!out) throw std::runtime_error("cannot write " + tmp.string());
@@ -474,7 +476,7 @@ void ensure_engines(const fs::path &onnx_dir, const fs::path &plan_dir, ModelNee
   const int lock = ::open(lock_path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0644);
   if (lock < 0) throw std::runtime_error("cannot create " + lock_path.string());
   if (::flock(lock, LOCK_EX | LOCK_NB) != 0) {
-    std::fprintf(stderr, "waiting for another hp process building engines in %s\n", plan_dir.c_str());
+    HP_LOG_INFO("models", "waiting for another hp process that is building engines", "dir", plan_dir.string());
     ::flock(lock, LOCK_EX);
   }
   std::vector<const PlanSpec *> todo;
@@ -487,20 +489,20 @@ void ensure_engines(const fs::path &onnx_dir, const fs::path &plan_dir, ModelNee
     if (needed(s, needs) && (!fs::exists(plan_dir / s.plan) || stale(s)) && !(s.optional && !fs::exists(onnx_dir / s.onnx)))
       todo.push_back(&s);
   if (!todo.empty())
-    std::fprintf(stderr, "preparing %zu TensorRT engine(s) with TensorRT %s in %s (one-time; minutes)\n", todo.size(),
-                 trt_version().c_str(), plan_dir.c_str());
+    HP_LOG_INFO("models", "building TensorRT engines (one-time, takes minutes)", "engines", todo.size(), "tensorrt",
+                trt_version(), "dir", plan_dir.string());
   for (size_t i = 0; i < todo.size(); ++i) {
-    std::fprintf(stderr, "  [%zu/%zu] %s ...", i + 1, todo.size(), todo[i]->plan.c_str());
+    const std::string step = std::format("{}/{}", i + 1, todo.size());
     const std::string key = plan_source_key(*todo[i], onnx_dir);
     if (reuse_plan(*todo[i], plan_dir, key)) {
-      std::fprintf(stderr, " unchanged, copied from another engine cache\n");
+      HP_LOG_INFO("models", "engine unchanged, copied from another engine cache", "step", step, "plan", todo[i]->plan);
       continue;
     }
     const auto t = std::chrono::steady_clock::now();
     build_plan(*todo[i], onnx_dir.string(), plan_dir.string());
     std::ofstream(plan_dir / (todo[i]->plan + ".src")) << key;
-    std::fprintf(stderr, " %.0f s\n",
-                 std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count());
+    HP_LOG_INFO("models", "engine built", "step", step, "plan", todo[i]->plan, "seconds",
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count());
   }
   for (const ModelAsset &a : model_assets()) {
     if (!needed(a, needs) || fs::exists(plan_dir / a.path)) continue;

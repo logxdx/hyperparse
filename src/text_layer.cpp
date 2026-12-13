@@ -1,4 +1,5 @@
 #include "text_layer.h"
+#include "core/common/log/logger.h"
 #include "typography.h"
 
 #include <algorithm>
@@ -647,7 +648,7 @@ int upright_turn(const PageText &pt) {
   for (int k = 1; k < 4; ++k)
     if (pt.dir[k] > pt.dir[q]) q = k;
   if (std::getenv("HP_DEBUG_TURN"))
-    std::fprintf(stderr, "turn: right %.0f down %.0f left %.0f up %.0f\n", pt.dir[0], pt.dir[1], pt.dir[2], pt.dir[3]);
+    HP_LOG_DEBUG("pdf", "text direction votes", "right", pt.dir[0], "down", pt.dir[1], "left", pt.dir[2], "up", pt.dir[3]);
   // A scan's own pixels decide its orientation (orient.h): drawn text on a full-page image is
   // typically a margin line (a "downloaded from" stamp), not the page. Otherwise at least four
   // inches of text, mostly in one turned direction.

@@ -1,4 +1,5 @@
 #include "text_det.h"
+#include "core/common/log/logger.h"
 
 #include <cstdio>
 
@@ -49,8 +50,8 @@ void order_quad(float xs[4], float ys[4]) {
 bool TextDet::load(const std::string &plan_path, int max_side,
                    const hp::core::detection::DbParams &db) {
   if (max_side > kPlanMaxSide) {
-    std::fprintf(stderr, "hyperparse: --det-side %d is above the detector engine's %d px; using %d\n", max_side,
-                 kPlanMaxSide, kPlanMaxSide);
+    HP_LOG_WARN("ocr", "--det-side is above the detector engine's limit; using the limit", "det_side", max_side,
+                "limit", kPlanMaxSide);
     max_side = kPlanMaxSide;
   }
   max_side_ = max_side;

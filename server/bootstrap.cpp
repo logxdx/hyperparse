@@ -22,9 +22,22 @@ namespace {
 // unless a page is stuck in a worker (bounded by EngineConfig::page_timeout).
 constexpr std::chrono::seconds kCancelWait{5};
 
+// Drogon's own lines (its format, not hp's) follow --log-level: debug -> its debug lines, error and up -> its
+// errors only; info and warning keep its warnings.
+trantor::Logger::LogLevel drogon_level() {
+  using hp::core::log::Level;
+  switch (hp::core::log::level()) {
+    case Level::Debug: return trantor::Logger::kDebug;
+    case Level::Info:
+    case Level::Warning: return trantor::Logger::kWarn;
+    case Level::Error: return trantor::Logger::kError;
+    default: return trantor::Logger::kFatal;
+  }
+}
+
 void begin_graceful_shutdown(ServerContext &ctx, const char *signal_name) {
   if (ctx.draining.exchange(true)) return;
-  HP_LOG_INFO("Graceful shutdown requested", "signal", std::string_view(signal_name), "grace_seconds",
+  HP_LOG_INFO("server", "shutting down: finishing running work", "signal", std::string_view(signal_name), "grace_seconds",
                 ctx.cfg.shutdown_grace_s);
   std::thread([&ctx] {
     bool drained = ctx.jobs.wait_drain(std::chrono::seconds(ctx.cfg.shutdown_grace_s));
@@ -32,7 +45,7 @@ void begin_graceful_shutdown(ServerContext &ctx, const char *signal_name) {
       ctx.cancel = true;
       drained = ctx.jobs.wait_drain(kCancelWait);
     }
-    HP_LOG_INFO("Work drained", "drained", drained);
+    HP_LOG_INFO("server", "work drained", "drained", drained);
     drogon::app().quit();
   }).detach();
 }
@@ -64,7 +77,7 @@ void tune_glibc_arenas() {
 void run_http_server(ServerContext &ctx) {
   const ServerConfig &c = ctx.cfg;
   drogon::app()
-      .setLogLevel(trantor::Logger::kWarn)
+      .setLogLevel(drogon_level())
       .setTermSignalHandler([&ctx] { begin_graceful_shutdown(ctx, "SIGTERM"); })
       .setIntSignalHandler([&ctx] { begin_graceful_shutdown(ctx, "SIGINT"); })
       .addListener(c.host, static_cast<uint16_t>(c.port))

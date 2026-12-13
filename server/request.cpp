@@ -188,9 +188,9 @@ ErrorInfo classify(std::exception_ptr e, const char *route) {
   } catch (const std::exception &x) {
     // Logged in full; the client gets a generic message (it can carry model
     // paths and CUDA details).
-    HP_LOG_ERROR("Parse failed", "route", std::string_view(route), "error", std::string_view(x.what()));
+    HP_LOG_ERROR("server", "parse failed", "route", std::string_view(route), "error", std::string_view(x.what()));
   } catch (...) {
-    HP_LOG_ERROR("Parse failed: unknown exception", "route", std::string_view(route));
+    HP_LOG_ERROR("server", "parse failed: unknown exception", "route", std::string_view(route));
   }
   return {drogon::k500InternalServerError, "INTERNAL_ERROR", "Internal error (see server log)"};
 }

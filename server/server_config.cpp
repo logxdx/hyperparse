@@ -2,6 +2,7 @@
 
 #include "api_docs.h"
 #include "engine_build.h"
+#include "core/common/log/logger.h"
 
 #include <algorithm>
 #include <cctype>
@@ -101,7 +102,8 @@ const std::vector<std::string> kValueFlags = {
     "--host",       "--port",     "--io-threads", "--max-queue", "--queue-timeout-ms", "--max-body-mb", "--max-pages",
     "--shutdown-grace", "--idle-unload", "--models", "--workers",  "--det-side",         "--rec",
     "--concurrent-docs", "--assembly-threads", "--gpu-memory", "--ocr-model", "--det-model", "--rec-model",
-    "--small-text-model", "--small-text-det", "--small-text-pt", "--table-model", "--layout-model"};
+    "--small-text-model", "--small-text-det", "--small-text-pt", "--table-model", "--layout-model",
+    "--log-level", "--log-format"};
 const std::vector<std::string> kSwitches = {"--prepare-only", "--no-warmup", "--no-ocr", "--no-formula", "--no-tables", "--no-ordernet", "--no-scripts"};
 
 }  // namespace
@@ -119,14 +121,18 @@ ServerConfig parse_server_config(int argc, char **argv) {
   for (size_t i = 0; i < args.size(); ++i) {
     const std::string &k = args[i];
     if (k == "-h" || k == "--help") {
-      std::fputs((kUsage + endpoints_help()).c_str(), stdout);
+      std::fputs((kUsage + std::string("\n") + hp::core::log::kUsage + endpoints_help()).c_str(), stdout);
       std::exit(0);
     }
     auto next = [&]() -> std::string {
       if (i + 1 >= args.size()) throw std::runtime_error("missing value for " + k + "\n" + kUsage);
       return args[++i];
     };
-    if (k == "--host") c.host = next();
+    if (k == "--log-level") hp::core::log::set_level_flag(next());
+    else if (k == "--log-format") hp::core::log::set_format_flag(next());
+    else if (k == "-v" || k == "--verbose") hp::core::log::set_level(hp::core::log::Level::Debug);
+    else if (k == "-q" || k == "--quiet") hp::core::log::set_level(hp::core::log::Level::Warning);
+    else if (k == "--host") c.host = next();
     else if (k == "--port") c.port = to_int(k, next());
     else if (k == "--io-threads") c.io_threads = std::max(1, to_int(k, next()));
     else if (k == "--max-queue") c.max_queue = to_int(k, next());

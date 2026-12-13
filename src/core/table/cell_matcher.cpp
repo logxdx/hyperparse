@@ -1,11 +1,11 @@
 #include "core/table/cell_matcher.h"
+#include "core/common/log/logger.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
-#include <iostream>
 #include <vector>
 
 #ifdef __has_include
@@ -105,8 +105,7 @@ inline float fallback_floor() {
             char* end = nullptr;
             const float v = std::strtof(e, &end);
             if (end != e && *end == '\0' && !std::isnan(v)) return v;
-            std::cerr << "[cell_matcher] ignoring malformed TABLE_MATCH_FALLBACK=\""
-                      << e << "\"\n";
+            HP_LOG_WARN("tables", "ignoring malformed TABLE_MATCH_FALLBACK", "value", e);
         }
         return 0.15f;
     }();

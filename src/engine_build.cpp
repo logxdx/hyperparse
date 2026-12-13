@@ -24,17 +24,14 @@
 #include <cuda_runtime.h>
 
 #include "text_det.h"
+#include "core/engine/trt/trt_logger.h"
 
 namespace hp {
 namespace fs = std::filesystem;
 
 namespace {
 
-class BuildLogger : public nvinfer1::ILogger {
-  void log(Severity severity, const char *msg) noexcept override {
-    if (severity <= Severity::kERROR) std::fprintf(stderr, "[TRT] %s\n", msg);
-  }
-};
+using BuildLogger = hp::core::engine::TrtLogger;
 
 uint16_t to_half_bits(float f) {  // round to nearest even, as __float2half
   const __half h = __float2half_rn(f);
@@ -563,7 +560,7 @@ std::string trt_version() {
 void build_plan(const PlanSpec &spec, const std::string &onnx_dir, const std::string &plan_dir) {
   const std::string onnx = onnx_dir + "/" + spec.onnx;
   if (!fs::exists(onnx)) throw std::runtime_error("missing ONNX model: " + onnx);
-  BuildLogger logger;
+  BuildLogger logger(true);
   std::unique_ptr<nvinfer1::IBuilder> builder(nvinfer1::createInferBuilder(logger));
   if (!builder) throw std::runtime_error("TensorRT: cannot create a builder");
   std::unique_ptr<nvinfer1::INetworkDefinition> net(builder->createNetworkV2(0));  // strongly typed (TRT 11)

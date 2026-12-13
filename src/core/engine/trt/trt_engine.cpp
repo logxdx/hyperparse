@@ -2,13 +2,13 @@
 #include "core/common/cuda/cuda_check.h"
 #include "core/common/errors.h"
 #include "core/engine/trt/engine_loader.h"
+#include "core/common/log/logger.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <format>
 #include <fstream>
-#include <iostream>
 #include <mutex>
 #include <vector>
 
@@ -119,9 +119,8 @@ int TrtEngine::bake_graph(int profile_idx, const nvinfer1::Dims &dims,
   if (!enq_ok || cap != cudaSuccess || !graph) {
     if (graph)
       cudaGraphDestroy(graph);
-    std::cerr << std::format(
-        "[TRT] graph capture failed for {} profile {} — plain enqueue\n",
-        model_path_, profile_idx);
+    HP_LOG_WARN("trt", "CUDA graph capture failed; running this profile without a graph", "plan", model_path_,
+                "profile", profile_idx);
     return fail();
   }
   cudaGraphExec_t exec = nullptr;
@@ -166,7 +165,7 @@ bool TrtEngine::load() {
 
   context_.reset(engine_->createExecutionContext());
   if (!context_) [[unlikely]] {
-    std::cerr << std::format("[TRT] Failed to create execution context: {}", model_path_) << '\n';
+    HP_LOG_ERROR("trt", "cannot create an execution context", "plan", model_path_);
     return false;
   }
 
@@ -210,9 +209,9 @@ bool TrtEngine::infer_dynamic(const nvinfer1::Dims &input_dims,
     // TRT 10.14: all profiles share the same base tensor names.
     // setInputShape applies to whichever profile is currently active.
     if (!context_->setInputShape(input_name_.c_str(), input_dims)) [[unlikely]] {
-      std::cerr << std::format("[TRT] setInputShape FAILED for input=({},{},{},{}) profile={} on {}",
-                               input_dims.d[0], input_dims.d[1], input_dims.d[2], input_dims.d[3],
-                               current_profile_, model_path_) << '\n';
+      HP_LOG_ERROR("trt", "input shape rejected by the engine", "plan", model_path_, "input", input_name_,
+                   "shape", std::format("{}x{}x{}x{}", input_dims.d[0], input_dims.d[1], input_dims.d[2], input_dims.d[3]),
+                   "profile", current_profile_);
       return false;
     }
     last_input_dims_ = input_dims;
@@ -238,9 +237,8 @@ void TrtEngine::select_profile(int profile_idx, cudaStream_t stream) {
     return;
 
   if (profile_idx < 0 || profile_idx >= engine_->getNbOptimizationProfiles()) {
-    std::cerr << std::format("[TRT] Invalid profile index {} (engine has {})",
-                             profile_idx, engine_->getNbOptimizationProfiles())
-              << '\n';
+    HP_LOG_ERROR("trt", "no such optimization profile", "plan", model_path_, "profile", profile_idx, "profiles",
+                 engine_->getNbOptimizationProfiles());
     return;
   }
 
@@ -287,8 +285,7 @@ bool TrtEngine::set_input_shape(const std::string &name,
   if (!context_) [[unlikely]]
     return false;
   if (!context_->setInputShape(name.c_str(), dims)) [[unlikely]] {
-    std::cerr << std::format("[TRT] setInputShape FAILED for input={} on {}",
-                             name, model_path_) << '\n';
+    HP_LOG_ERROR("trt", "input shape rejected by the engine", "plan", model_path_, "input", name);
     return false;
   }
   return true;
@@ -324,7 +321,7 @@ void TrtEngine::probe_output_dims(const nvinfer1::Dims &input_dims,
   if (!context_) [[unlikely]]
     return;
   if (!context_->setInputShape(input_name_.c_str(), input_dims)) {
-    std::cerr << "[TRT] probe_output_dims: setInputShape failed\n";
+    HP_LOG_ERROR("trt", "input shape rejected while probing output dims", "plan", model_path_);
     return;
   }
   nvinfer1::Dims od = context_->getTensorShape(output_name_.c_str());

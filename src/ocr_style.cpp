@@ -1,5 +1,7 @@
 // Host side of ocr_style.h: spaces the recogniser missed, word boxes, the word measures and (from them) styles.
 #include "ocr_style.h"
+#include <format>
+#include "core/common/log/logger.h"
 
 #include "text_layer.h"
 
@@ -125,11 +127,11 @@ void style_ocr_lines(InkProbe &probe, const hp::core::GpuImage &page, std::vecto
     }
     static const bool dbg = std::getenv("HP_DEBUG_SPACE") != nullptr;
     if (dbg) {
-      std::fprintf(stderr, "[sp] h=%d n=%d '%s'\n  pos:", (int)h, n, l.text.c_str());
-      for (size_t j = 0; j < l.pos.size(); ++j) std::fprintf(stderr, " %.*s@%.0f", (int)piece(j).size(), piece(j).data(), px(j));
-      std::fprintf(stderr, "\n  runs:");
-      for (const auto &r : runs) std::fprintf(stderr, " %d+%d", r.first, r.second);
-      std::fprintf(stderr, "\n  ms=%.0f ml=%.0f\n", median(spaced), median(letters));
+      std::string pos, rs;
+      for (size_t j = 0; j < l.pos.size(); ++j) pos += std::format(" {}@{:.0f}", piece(j), px(j));
+      for (const auto &r : runs) rs += std::format(" {}+{}", r.first, r.second);
+      HP_LOG_DEBUG("ocr", "space trace", "h", static_cast<int>(h), "n", n, "text", l.text, "pos", pos, "runs", rs,
+                   "median_space", median(spaced), "median_letter", median(letters));
     }
     // 1. Missed spaces. The CTC step of a character is only near it (half a letter off is common), so a gap is
     // not matched to the two letters around it but counted: every space-wide blank run takes the nearest space the

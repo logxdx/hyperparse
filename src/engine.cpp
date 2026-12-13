@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "core/common/log/logger.h"
 
 #include <cstdio>
 
@@ -133,8 +134,8 @@ void Engine::load_locked() {
   ModelConfig mc = cfg_.models;
   GpuMemoryPlan mem = plan_gpu_memory(mc, cfg_.gpu_memory);  // throws -> stays unloaded
   for (const std::string &m : mem.left_out)
-    std::fprintf(stderr, "hyperparse: left out the %s model to fit %.0f MiB of free GPU memory (%s)\n", m.c_str(),
-                 mem.free_mib, mem.gpu.c_str());
+    HP_LOG_WARN("engine", "model left out to fit the free GPU memory", "model", m, "free_mib", mem.free_mib, "gpu",
+                mem.gpu);
   auto models = std::make_unique<ModelSet>(mc);  // throws -> stays unloaded
   const auto t_pin = Clock::now();
   pool_->pin();
@@ -148,6 +149,8 @@ void Engine::load_locked() {
   }
   models_ = std::move(models);
   pipeline_ = std::move(pipeline);
+  HP_LOG_INFO("engine", "models loaded", "ms", ms_since(t), "gpu", mem.gpu, "models", mem.profile, "free_mib_before",
+              mem.free_mib);
   std::lock_guard l(state_mu_);
   loaded_ = true;
   ++life_.loads;
@@ -172,6 +175,7 @@ void Engine::unload_locked(bool idle) {
   life_.last_unload_models_ms = models_ms;
   life_.last_unload_unpin_ms = ms_since(t_unpin);
   life_.last_unload_ms = ms_since(t);
+  HP_LOG_INFO("engine", idle ? "models unloaded (idle)" : "models unloaded", "ms", life_.last_unload_ms);
 }
 
 void Engine::load() {

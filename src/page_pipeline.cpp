@@ -1,4 +1,6 @@
 #include "page_pipeline.h"
+#include <format>
+#include "core/common/log/logger.h"
 
 #include <algorithm>
 #include <array>
@@ -1140,8 +1142,9 @@ class PagePipeline::Impl {
               t_dump_regions.back()["cells_accepted"] = accept;
             }
             if (std::getenv("HP_CELLS_DEBUG"))
-              std::fprintf(stderr, "table_cells: page %d region %.0f,%.0f,%.0f,%.0f rules v%d h%d cells %d filler %.2f leftover %.2f\n",
-                           r.page + 1, b.x0, b.y0, b.x1, b.y1, cc.v_rules, cc.h_rules, ct.detected, ct.filler, ct.leftover);
+              HP_LOG_DEBUG("tables", "cell detector region", "page", r.page + 1, "box",
+                           std::format("{:.0f},{:.0f},{:.0f},{:.0f}", b.x0, b.y0, b.x1, b.y1), "v_rules", cc.v_rules,
+                           "h_rules", cc.h_rules, "cells", ct.detected, "filler", ct.filler, "leftover", ct.leftover);
             if (gated && ct.ok && has_text(ct.grid) && ct.filler <= co.fallback_filler && ct.leftover <= co.fallback_leftover) {
               model_tables.push_back({ct.box[0], ct.box[1], ct.box[2], ct.box[3], std::move(ct.grid), k});
               ++st.cell_tables;

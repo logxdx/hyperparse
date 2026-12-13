@@ -1,4 +1,4 @@
-// GET /ui: the web UI, one self-contained page (server/ui/index.html, embedded at
+// GET /ui: the web UI, one self-contained page (server/ui/dist/index.html, embedded at
 // build time). It talks to the same public API: POST /parse/stream, GET /models.
 
 #include <drogon/HttpAppFramework.h>

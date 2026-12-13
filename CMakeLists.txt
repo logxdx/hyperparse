@@ -369,14 +369,14 @@ if(HP_SERVER)
   endif()
 endif()
 if(Drogon_FOUND)
-  # The web UI (server/ui/index.html), compiled into the binary as a string.
+  # The web UI (server/ui/dist/index.html), compiled into the binary as a string.
   set(HP_UI_HEADER ${CMAKE_BINARY_DIR}/generated/ui_html.h)
   add_custom_command(
     OUTPUT ${HP_UI_HEADER}
-    COMMAND ${CMAKE_COMMAND} -DIN=${CMAKE_SOURCE_DIR}/server/ui/index.html -DOUT=${HP_UI_HEADER} -DNAME=kUiHtml
+    COMMAND ${CMAKE_COMMAND} -DIN=${CMAKE_SOURCE_DIR}/server/ui/dist/index.html -DOUT=${HP_UI_HEADER} -DNAME=kUiHtml
             -P ${CMAKE_SOURCE_DIR}/cmake/embed_text.cmake
-    DEPENDS ${CMAKE_SOURCE_DIR}/server/ui/index.html ${CMAKE_SOURCE_DIR}/cmake/embed_text.cmake
-    COMMENT "Embedding server/ui/index.html")
+    DEPENDS ${CMAKE_SOURCE_DIR}/server/ui/dist/index.html ${CMAKE_SOURCE_DIR}/cmake/embed_text.cmake
+    COMMENT "Embedding server/ui/dist/index.html")
   add_executable(hyperparse_server
     ${HP_UI_HEADER}
     server/ui_routes.cpp
@@ -388,6 +388,7 @@ if(Drogon_FOUND)
     server/parse_routes.cpp
     server/model_routes.cpp
     server/admin_routes.cpp
+    server/log_routes.cpp
     server/api_docs.cpp)
   target_include_directories(hyperparse_server PRIVATE ${CMAKE_BINARY_DIR}/generated)
   target_link_libraries(hyperparse_server PRIVATE hp_core Drogon::Drogon)

@@ -40,8 +40,13 @@ ParseStats run_parse(ServerContext &ctx, ParseRequest &pr, const PageSink &sink)
   });
 }
 
-void record(const ParseStats &s, const JobStart &js) {
+void record(const ParseStats &s, const JobStart &js, const char *route) {
   Metrics::instance().record_parse(s.pages, s.failed, js.queue_ms / 1e3, s.wall_ms / 1e3);
+  const double parse_ms = s.wall_ms - s.load_ms;
+  HP_LOG_AT(s.failed ? hp::core::log::Level::Warning : hp::core::log::Level::Info, "server",
+            s.failed ? "document parsed, some pages failed" : "document parsed", "route", route, "pages", s.pages,
+            "failed", s.failed, "ms", s.wall_ms, "pages_per_s", s.pages * 1000.0 / std::max(parse_ms, 1e-3), "queue_ms",
+            js.queue_ms, "model_load_ms", s.load_ms, "ocr_pages", s.routes[hp::kPartial] + s.routes[hp::kFullOcr]);
 }
 
 nlohmann::json stats_json(const ParseStats &s, const JobStart &js) {
@@ -106,7 +111,7 @@ void parse_job(ServerContext &ctx, ParseRequest &pr, const JobStart &js, const C
   } catch (...) {
     return cb(error_response(classify(std::current_exception(), "/parse")));
   }
-  record(stats, js);
+  record(stats, js, "/parse");
   std::sort(pages.begin(), pages.end(), [](const PageResult &a, const PageResult &b) { return a.page < b.page; });
   if (pr.markdown_only) return cb(markdown_response(pages));
 
@@ -154,11 +159,11 @@ void stream_job(ServerContext &ctx, ParseRequest &pr, NdjsonStream &out, const J
       // the engine for the queue.
       if (!out.send_line(j)) throw ClientGone();
     });
-    record(s, js);
+    record(s, js, "/parse/stream");
     out.send_line({{"event", "end"}, {"pages", s.pages}, {"failed", s.failed}, {"stats", stats_json(s, js)}});
   } catch (...) {
     const ErrorInfo e = classify(std::current_exception(), "/parse/stream");
-    if (std::strcmp(e.code, "CLIENT_GONE") == 0) HP_LOG_INFO("Stream client disconnected; parse aborted");
+    if (std::strcmp(e.code, "CLIENT_GONE") == 0) HP_LOG_INFO("server", "stream client disconnected; parse stopped");
     else send_error(e);
   }
   out.finish();

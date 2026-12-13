@@ -1,4 +1,6 @@
 #include "table_cells.h"
+#include <format>
+#include "core/common/log/logger.h"
 
 #include <algorithm>
 #include <atomic>
@@ -30,9 +32,9 @@ struct Prof {
   ~Prof() {
     if (!on || !n) return;
     const char *nm[7] = {"crop", "skew", "deskew+rules", "resize", "engine", "decode+nms", "lock wait"};
-    std::fprintf(stderr, "table_cells: %d tables, ms per table:", n.load());
-    for (int i = 0; i < 7; ++i) std::fprintf(stderr, " %s %.2f", nm[i], ns[i] / 1e6 / n);
-    std::fprintf(stderr, "\n");
+    std::string per;
+    for (int i = 0; i < 7; ++i) per += std::format("{}{} {:.2f}", i ? ", " : "", nm[i], ns[i] / 1e6 / n);
+    HP_LOG_INFO("tables", "cell detector profile (ms per table)", "tables", n.load(), "stages", per);
   }
 } g_prof;
 struct Tick {

@@ -18,7 +18,10 @@ const std::vector<Endpoint> &endpoints() {
       {"GET", "/health/live", "liveness probe: 200 \"ok\" while serving"},
       {"GET", "/health/ready", "readiness probe: 200, or 503 while shutting down"},
       {"GET", "/metrics", "Prometheus metrics"},
-      {"GET", "/ui", "web UI: upload a PDF, see its pages stream in as Markdown / JSON"},
+      {"GET", "/logs?after=SEQ&level=L", "recent log lines (JSON), newer than SEQ, at level L or above"},
+      {"PUT", "/logs/level?level=L", "change the log level while running (debug..critical, off)"},
+      {"POST", "/logs/clear", "forget the kept log lines"},
+      {"GET", "/ui", "web UI: parse PDFs (pages stream in as Markdown / JSON), models, logs"},
       {"GET", "/", "this endpoint list as JSON (the web UI for browsers)"},
       {"GET", "/docs", "full API docs (plain text)"},
   };

@@ -73,7 +73,7 @@ Metrics::Route Metrics::route_from_path(std::string_view p) {
   if (p == "/parse/stream") return kParseStream;
   if (p == "/models" || p.starts_with("/models/")) return kModels;
   if (p == "/health" || p.starts_with("/health/")) return kHealth;
-  if (p == "/metrics") return kMetrics;
+  if (p == "/metrics" || p == "/logs" || p.starts_with("/logs/")) return kMetrics;
   return kOther;
 }
 

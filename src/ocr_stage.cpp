@@ -1,4 +1,6 @@
 #include "ocr_stage.h"
+#include <format>
+#include "core/common/log/logger.h"
 
 #include <algorithm>
 #include <chrono>
@@ -376,8 +378,8 @@ OcrPageResult finish_ocr(ModelSet &m, OcrJob &job) {
     const auto bb = hp::core::aabb(keep[i]);
     const bool direct = i >= job.n_detected;
     if (debug && direct)
-      std::fprintf(stderr, "[rec] %d,%d %dx%d conf %.2f '%s'\n", bb[0], bb[1], bb[2] - bb[0], bb[3] - bb[1],
-                   texts[i].second, texts[i].first.c_str());
+      HP_LOG_DEBUG("ocr", "text-layer-guided read", "box", std::format("{},{} {}x{}", bb[0], bb[1], bb[2] - bb[0], bb[3] - bb[1]),
+                   "conf", texts[i].second, "text", texts[i].first);
     if (texts[i].second <= kMinRecConfidence || texts[i].first.empty()) continue;
     out.lines.push_back({texts[i].first, static_cast<float>(bb[0]), static_cast<float>(bb[1]), static_cast<float>(bb[2]),
                          static_cast<float>(bb[3]), texts[i].second, true, direct, std::move(styles[i])});

@@ -156,6 +156,7 @@ hyperparse_server --port 8080
 | `POST /parse/stream` | Parse a PDF and stream each page as a JSON line as soon as it is ready. |
 | `GET /models`, `POST /models/config` | Show the loaded models, or switch the OCR model sizes on a running server. |
 | `GET /health`, `GET /metrics` | Health checks and Prometheus metrics. |
+| `GET /logs`, `PUT /logs/level` | The server's most recent 5,000 log lines as JSON, and its log level, changeable while it runs. |
 | `GET /docs` | Full API documentation. |
 
 The PDF can be sent as the raw request body, as a multipart form field named `file`, or as base64
@@ -167,7 +168,32 @@ PNG data in base64. With `format=markdown`, the images are embedded in the Markd
 Open the server in a browser (`/` or `/ui`) to use the web interface. You can drop in a PDF and
 see it next to the parsed result, with both panes scrolling together page by page. The interface
 shows the rendered Markdown, the raw Markdown, the JSON and any extracted images, and you can copy
-or download each of them. It also lets you switch the OCR model sizes on the running server.
+or download each of them. It also lets you switch the OCR model sizes on the running server. The
+Logs view follows the server's log as it is written: filter it by level, component or text, open a
+line to see all its fields, change the server's log level, or download the lines.
+
+## Logging
+
+Every program writes one line per event to standard error, at one of five levels:
+
+| Level | What it is for |
+|---|---|
+| `debug` | Details for diagnosing a problem: stage timings, TensorRT's notes, per-model GPU memory |
+| `info` | What a run did: models loaded, a summary per document (the default level) |
+| `warning` | Something was off but the run went on: a model left out for lack of GPU memory, a refused request |
+| `error` | An operation failed: a page, a request, an engine that would not load |
+| `critical` | The process cannot go on, for example a CUDA fault that leaves the GPU unusable |
+
+```
+2026-12-14 03:41:55.820 INFO     engine  models loaded  ms=2152 gpu="NVIDIA GeForce RTX 4050 Laptop GPU" models=full
+2026-12-14 03:41:55.823 WARNING  server  request refused  method=POST path=/parse status=400 code=INVALID_PDF
+```
+
+Choose the level with `--log-level debug|info|warning|error|critical|off` (or `-v` for debug and
+`-q` for warning), or with the `HP_LOG_LEVEL` environment variable. `--log-format json` (or
+`HP_LOG_FORMAT=json`) writes one JSON object per line instead, for log collectors. Lines are
+coloured when standard error is a terminal; `NO_COLOR=1` turns that off. TensorRT's very verbose
+build messages appear only with `HP_TRT_VERBOSE=1`, at debug level.
 
 ## CPU build
 

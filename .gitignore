@@ -19,3 +19,6 @@ __pycache__/
 /tools/formula_ref.py
 /tools/parity_layout.py
 /tools/rec_argmax_head.py
+
+# Web UI tooling (server/ui/dist/index.html is built from server/ui and committed)
+/server/ui/node_modules/

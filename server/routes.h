@@ -35,9 +35,15 @@
 //                               A browser (Accept: text/html) asking for / gets the web UI.
 //   anything else               404 NOT_FOUND
 //
+// Logs (the most recent 5000 lines of this process)
+//   GET  /logs?after=SEQ&level=L&limit=N  {"lines":[{seq,ts_ms,level,component,msg,fields}],"last_seq",
+//                                         "level","counts"}; poll with after=last_seq for new lines
+//   PUT  /logs/level?level=L              debug|info|warning|error|critical|off, while running
+//   POST /logs/clear                      forget the kept lines
+//
 // Web UI
 //   GET /ui                     upload a PDF, watch its pages stream in, read the
-//                               Markdown / JSON (server/ui/index.html, embedded)
+//                               Markdown / JSON (server/ui/dist/index.html, embedded)
 
 #include <drogon/HttpRequest.h>
 #include <drogon/HttpResponse.h>
@@ -51,6 +57,8 @@ void register_model_routes(ServerContext &ctx);
 // Health, metrics, and the request-id / timing / metrics middleware.
 void register_admin_routes(ServerContext &ctx);
 void register_ui_routes(ServerContext &ctx);
+// GET /logs, PUT /logs/level, POST /logs/clear (log_routes.cpp).
+void register_log_routes(ServerContext &ctx);
 
 // The web UI page, and whether a request is a browser asking for HTML.
 drogon::HttpResponsePtr ui_page_response();

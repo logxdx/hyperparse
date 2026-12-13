@@ -74,10 +74,10 @@ void run_with_error_handling(DrogonCallback &cb, const char *route, F &&fn) {
   } catch (const hp::core::ImageDecodeError &e) {
     cb(error_response(drogon::k400BadRequest, "IMAGE_DECODE_FAILED", e.what()));
   } catch (const std::exception &e) {
-    HP_LOG_ERROR_RL("Inference error", "route", std::string_view(route), "error", std::string_view(e.what()));
+    HP_LOG_ERROR_RL("server", "inference failed", "route", std::string_view(route), "error", std::string_view(e.what()));
     cb(error_response(drogon::k500InternalServerError, "INFERENCE_ERROR", "Inference error"));
   } catch (...) {
-    HP_LOG_ERROR_RL("Inference error: unknown exception", "route", std::string_view(route));
+    HP_LOG_ERROR_RL("server", "inference failed: unknown exception", "route", std::string_view(route));
     cb(error_response(drogon::k500InternalServerError, "INFERENCE_ERROR", "Inference error"));
   }
 }

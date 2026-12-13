@@ -1,11 +1,11 @@
 #pragma once
 
 #include <algorithm>
+#include "core/common/log/logger.h"
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <format>
-#include <iostream>
 #include <utility>
 
 namespace hp::core::detection {
@@ -119,9 +119,8 @@ inline constexpr DbParams kDbDefaults{0.2f, 0.45f, 1.4f};
   // resize cap itself: native resolution up to max_side_limit.
   if (base_was_min && !side_len_from_env && base.limit_type[1] == 'a') {
     base.limit_side_len = base.max_side_limit;
-    std::cerr << std::format(
-        "[DetConfig] DET_LIMIT_TYPE=max set without DET_LIMIT_SIDE_LEN; "
-        "defaulting limit_side_len to the max-side cap ({})\n", base.max_side_limit);
+    HP_LOG_WARN("ocr", "DET_LIMIT_TYPE=max without DET_LIMIT_SIDE_LEN; using the max-side cap", "limit_side_len",
+                base.max_side_limit);
   }
   return base;
 }

@@ -3,7 +3,8 @@
 #include <cstdlib>
 #include <cuda_runtime.h>
 #include <format>
-#include <iostream>
+
+#include "core/common/log/logger.h"
 
 #define CUDA_CHECK(call)                                                       \
   do {                                                                         \
@@ -11,7 +12,7 @@
     if (err != cudaSuccess) {                                                  \
       auto msg = std::format("CUDA Error at {}:{} - {}", __FILE__, __LINE__,  \
                              cudaGetErrorString(err));                         \
-      std::cerr << msg << '\n';                                               \
+      HP_LOG_ERROR("cuda", msg);                                              \
       throw hp::core::CudaError(msg);                                        \
     }                                                                          \
   } while (0)
@@ -55,11 +56,9 @@ inline void abort_on_sticky_cuda_fault(const char *where) noexcept {
   const cudaError_t err = cudaPeekAtLastError();
   if (err == cudaSuccess || !is_sticky_cuda_error(err))
     return;
-  std::cerr << std::format(
-                   "FATAL: sticky CUDA fault at {} - {} ({}); the CUDA context "
-                   "is poisoned, exiting so the orchestrator restarts the pod",
-                   where, cudaGetErrorString(err), static_cast<int>(err))
-            << std::endl;
+  HP_LOG_CRITICAL("cuda", "sticky CUDA fault: the CUDA context is unusable, exiting", "where", where, "error",
+                  cudaGetErrorString(err), "code", static_cast<int>(err));
+  std::fflush(stderr);
   std::_Exit(EXIT_FAILURE);
 }
 

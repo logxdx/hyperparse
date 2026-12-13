@@ -110,7 +110,7 @@ bool PaddleRec::probe_and_init() {
   opt_dims.d[3] = kMaxRecWidth;
 
   engine_->probe_output_dims(opt_dims, actual_seq_len_, actual_num_classes_);
-  HP_LOG_INFO("PaddleRec output dims probed", "seq_len", actual_seq_len_,
+  HP_LOG_DEBUG("ocr", "recognizer output dims probed", "seq_len", actual_seq_len_,
                 "num_classes", actual_num_classes_);
   return true;
 }
@@ -202,7 +202,7 @@ void PaddleRec::bake_graphs(cudaStream_t stream) {
     // today (max profile batch == default 32) — guard it so a future profile
     // table or batch-size knob can never turn it into a silent overrun.
     if (gp.batch > rec_batch_num_) {
-      HP_LOG_WARN("PaddleRec skipping graph profile, exceeds rec batch", "profile_batch", gp.batch, "profile_width", gp.width, "rec_batch", rec_batch_num_);
+      HP_LOG_DEBUG("ocr", "recognizer graph profile skipped: above the batch size", "profile_batch", gp.batch, "profile_width", gp.width, "rec_batch", rec_batch_num_);
       continue;
     }
     nvinfer1::Dims4 dims{gp.batch, 3, rec_image_h_, gp.width};
@@ -216,7 +216,7 @@ void PaddleRec::bake_graphs(cudaStream_t stream) {
     }
   }
   graphs_baked_ = baked > 0;
-  HP_LOG_INFO("PaddleRec baked CUDA graphs", "count", baked);
+  HP_LOG_DEBUG("ocr", "recognizer CUDA graphs captured", "count", baked);
 }
 
 // ---- Multi-slot deferred-sync recognition ----------------------------------
@@ -299,7 +299,7 @@ void PaddleRec::run_queue_loop_(int total_boxes, const BucketAt &bucket_at,
       // empty, which must never pass as a page that simply had less text.
       dropped_crops_ += cur_batch;
       on_drop(beg, end);
-      HP_LOG_WARN_RL("PaddleRec output dims exceed decode buffers, skipping batch",
+      HP_LOG_WARN_RL("ocr", "recognizer output larger than the decode buffers; batch skipped",
                        "seq_len", seq_len, "num_classes", num_classes,
                        "buf_seq_len", actual_seq_len_, "buf_num_classes", actual_num_classes_);
       beg = end;

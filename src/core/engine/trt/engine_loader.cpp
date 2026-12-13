@@ -1,25 +1,15 @@
 #include "core/engine/trt/engine_loader.h"
+#include "core/common/log/logger.h"
 
 #include <fstream>
-#include <iostream>
 #include <mutex>
 #include <vector>
+
+#include "core/engine/trt/trt_logger.h"
 
 namespace hp::core::engine {
 
 namespace {
-
-class CacheLogger : public nvinfer1::ILogger {
-  void log(Severity severity, const char *msg) noexcept override {
-    if (severity == Severity::kINFO)
-      return;
-    // TensorRT calls loggers from its internal worker threads; serialize the
-    // chained cerr write so concurrent builds don't interleave/tear output.
-    static std::mutex log_mu;
-    std::lock_guard<std::mutex> lk(log_mu);
-    std::cerr << "[TRT] " << msg << '\n';
-  }
-};
 
 // The logger must outlive the IRuntime AND every engine deserialized from it
 // (TensorRT requirement). An intentionally-leaked singleton guarantees that
@@ -27,7 +17,7 @@ class CacheLogger : public nvinfer1::ILogger {
 // could be destroyed while an engine (holding the runtime alive via its deleter)
 // still exists, leaving the live runtime with a dangling logger (use-after-free).
 nvinfer1::ILogger &cache_logger() {
-  static CacheLogger *logger = new CacheLogger();
+  static TrtLogger *logger = new TrtLogger();
   return *logger;
 }
 
@@ -76,7 +66,7 @@ load_engine(const std::string &trt_path) {
   // each other's disk I/O.
   const std::vector<char> blob = read_file(trt_path);
   if (blob.empty()) {
-    std::cerr << "[TRT] Error loading engine file: " << trt_path << '\n';
+    HP_LOG_ERROR("trt", "cannot read engine file", "plan", trt_path);
     return nullptr;
   }
 
@@ -86,7 +76,7 @@ load_engine(const std::string &trt_path) {
   if (!s.runtime) {
     s.runtime.reset(nvinfer1::createInferRuntime(cache_logger()));
     if (!s.runtime) {
-      std::cerr << "[TRT] Failed to create runtime for: " << trt_path << '\n';
+      HP_LOG_ERROR("trt", "cannot create the TensorRT runtime", "plan", trt_path);
       return nullptr;
     }
   }
@@ -94,7 +84,7 @@ load_engine(const std::string &trt_path) {
   nvinfer1::ICudaEngine *raw =
       s.runtime->deserializeCudaEngine(blob.data(), blob.size());
   if (!raw) {
-    std::cerr << "[TRT] Failed to deserialize engine: " << trt_path << '\n';
+    HP_LOG_ERROR("trt", "cannot deserialize engine (built by another TensorRT version or GPU?)", "plan", trt_path);
     return nullptr;
   }
 
