@@ -159,7 +159,7 @@ bool is_page_number(std::string_view w) {
   return true;
 }
 
-std::string toc_markdown(const std::vector<TocRun> &runs, bool detect) {
+std::string toc_markdown(const std::vector<TocRun> &runs, bool detect, bool need_leaders) {
   struct Row { float y0, y1; std::vector<size_t> items; };
   std::vector<size_t> by_y(runs.size());
   for (size_t i = 0; i < runs.size(); ++i) by_y[i] = i;
@@ -188,7 +188,12 @@ std::string toc_markdown(const std::vector<TocRun> &runs, bool detect) {
     std::sort(row.items.begin(), row.items.end(), [&](size_t a, size_t b) { return runs[a].x0 < runs[b].x0; });
     std::string item;
     for (size_t i : row.items) {
-      const std::string s = trim(runs[i].text);
+      std::string s = trim(runs[i].text);
+      {  // a page number set in the row's bold or italic ("**1**") is a plain number
+        size_t k = 0;
+        while (k < s.size() / 2 && s[k] == '*' && s[s.size() - 1 - k] == '*') ++k;
+        if (k && is_page_number(std::string_view(s).substr(k, s.size() - 2 * k))) s = s.substr(k, s.size() - 2 * k);
+      }
       if (!s.empty()) item += (item.empty() ? "" : " ") + s;
     }
     std::string o;  // leader dots: a run of 4+ dots (spaces between allowed) -> " … "
@@ -238,7 +243,7 @@ std::string toc_markdown(const std::vector<TocRun> &runs, bool detect) {
   }
   for (const std::string &it : items) numbered += is_page_number(last_word(it));
   const int n = static_cast<int>(items.size());
-  if (detect && (n < 3 || leaders == 0 || numbered * 10 < n * 6)) return {};
+  if (detect && (n < (need_leaders ? 3 : 2) || (need_leaders && leaders == 0) || numbered * 10 < n * 6)) return {};
   std::string q;
   for (const std::string &it : items) q += (q.empty() ? "- " : "\n- ") + it;
   return q;

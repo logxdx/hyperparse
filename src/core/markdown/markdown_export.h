@@ -120,7 +120,8 @@ struct TocRun {
   float x0, y0, x1, y1;
   std::string text;
 };
-[[nodiscard]] std::string toc_markdown(const std::vector<TocRun> &runs, bool detect);
+// `need_leaders` false (for more blocks on a page already known to hold contents): 2 rows suffice, no leaders needed.
+[[nodiscard]] std::string toc_markdown(const std::vector<TocRun> &runs, bool detect, bool need_leaders = true);
 // A page number as a contents page prints it: 1-4 digits, or a roman numeral (one case).
 [[nodiscard]] bool is_page_number(std::string_view w);
 

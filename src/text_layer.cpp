@@ -519,6 +519,18 @@ std::string font_family(const std::string &name) {
   return s;
 }
 
+// TeX's bold text fonts, which name no weight and carry none: Computer Modern CMBX (bold extended, with CMBXTI /
+// CMBXSL), CMB, CMSSBX (sans), and their cm-super EC versions SFBX / SFSX. Their family differs from the body's
+// (CMR, SFRM), so the darker-ink test below does not see them either.
+bool tex_bold_font(const std::string &name) {
+  std::string_view s = name;
+  if (s.size() > 7 && s[6] == '+') s.remove_prefix(7);
+  auto digit_after = [&](size_t n) { return s.size() > n && s[n] >= '0' && s[n] <= '9'; };
+  for (std::string_view p : {"CMBX", "CMSSBX", "SFBX", "SFSX", "cmbx", "cmssbx", "sfbx", "sfsx"})
+    if (s.starts_with(p)) return true;
+  return (s.starts_with("CMB") || s.starts_with("cmb")) && digit_after(3);  // CMB10, not CMBSY (math)
+}
+
 void assign_styles(PageText &pt, const std::vector<int> &flags, const std::vector<int> &weight,
                    const std::vector<HSeg> &segs, const std::vector<RectF> &marks, const std::vector<float> &ink) {
   constexpr int kFixedPitch = 1, kItalicFlag = 64, kForceBold = 262144;  // PDF font descriptor flags
@@ -539,7 +551,8 @@ void assign_styles(PageText &pt, const std::vector<int> &flags, const std::vecto
     if (it.font < 0 || it.font >= (int)flags.size()) continue;
     const std::string &n = pt.fonts[it.font];
     const int f = flags[it.font];
-    if ((f & kForceBold) || weight[it.font] >= 600 || name_has(n, {"Bold", "Black", "Heavy", "Semibold", "Demibold"}))
+    if ((f & kForceBold) || weight[it.font] >= 600 || name_has(n, {"Bold", "Black", "Heavy", "Semibold", "Demibold"}) ||
+        tex_bold_font(n))
       it.style |= kStyleBold;
     else if (body_ink && it.font != body && it.font < (int)ink.size() && ink[it.font] >= 1.25f * ink[body] &&
              font_family(n) == body_family)

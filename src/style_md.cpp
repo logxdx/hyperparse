@@ -117,6 +117,9 @@ std::string styled_markdown(const PageLine &line) {
 }
 
 void merge_adjacent_emphasis(std::string &md) {
+  // Bold-italic abutting bold ("***n*****-step**", "**7*****n***"): the italic alone changes inside one bold run.
+  for (size_t p = md.find("*****"); p != std::string::npos; p = md.find("*****", p + 1))
+    if ((p == 0 || md[p - 1] != '*') && (p + 5 >= md.size() || md[p + 5] != '*')) md.replace(p, 5, "*");
   // A word hyphenated across the line break inside one style ("expira-** **tion"): the line
   // join saw "**" at the line end and kept the hyphen; join the word as plain text would be.
   static constexpr std::string_view kHyphenJoins[] = {"-~~ ~~", "-</u> <u>", "-*** ***", "-** **", "-* *"};

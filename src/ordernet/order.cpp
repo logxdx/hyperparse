@@ -1117,6 +1117,16 @@ std::string page_markdown(const std::vector<Line> &lines, const std::vector<int>
       while (!s.empty() && s.back() == ' ') s.remove_suffix(1);
       return s;
     };
+    // More contents on the same page: blocks of entries without leaders (bold chapter rows the order model split
+    // off from their sections).
+    for (size_t k = 0; k < blocks.size(); ++k) {
+      if (toc[k] || cls[k] == kSection || cls[k] == kHeader || cls[k] == kFooter || cls[k] == kTable ||
+          blocks[k].size() < 2)
+        continue;
+      std::vector<hp::core::markdown::TocRun> runs;
+      add_runs(runs, blocks[k]);
+      toc[k] = !hp::core::markdown::toc_markdown(runs, true, false).empty();
+    }
     auto level_with = [&](int i, int p) {  // line p stands to the right of line i, on the same row
       const float ov = std::min(lines[i].box[3], lines[p].box[3]) - std::max(lines[i].box[1], lines[p].box[1]);
       return lines[i].box[2] <= lines[p].box[0] && ov >= 0.5f * std::min(height(i), height(p));
@@ -1157,6 +1167,20 @@ std::string page_markdown(const std::vector<Line> &lines, const std::vector<int>
           }
         }
       }
+    }
+    // A heading on a contents page that ends in a page number is a (bold) contents entry, not a heading of the
+    // document: "3 Finite Markov Decision Processes 47". The page's title ("Contents") stays a heading.
+    for (size_t k = 0; k < blocks.size(); ++k) {
+      if (cls[k] != kSection || toc[k]) continue;
+      std::vector<hp::core::markdown::TocRun> runs;
+      add_runs(runs, blocks[k]);
+      add_runs(runs, extra[k]);
+      std::string row = hp::core::markdown::toc_markdown(runs, false);
+      while (!row.empty() && (row.back() == '*' || row.back() == ' ')) row.pop_back();
+      const size_t sp = row.find_last_of(' ');
+      if (row.find('\n') == std::string::npos && sp != std::string::npos &&
+          hp::core::markdown::is_page_number(std::string_view(row).substr(sp + 1)))
+        toc[k] = 1;
     }
   }
   for (size_t k = 0; k < blocks.size(); ++k) {

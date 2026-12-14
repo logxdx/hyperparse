@@ -131,4 +131,15 @@
 .md .math-raw { @apply rounded bg-code px-1 font-mono text-[13px]; }
 .md .math-display.math-raw { @apply block p-2 text-left whitespace-pre-wrap; }
 
+/* A table of contents (lib/markdown.ts tocList) */
+.md ul.toc { @apply my-3 ml-0 list-none text-[14px] leading-6; }
+.md ul.toc li { @apply my-0 flex items-baseline gap-2; }
+.md ul.toc li.toc-top { @apply mt-2 font-medium; }
+.md ul.toc li.toc-d1 { @apply pl-6; }
+.md ul.toc li.toc-d2 { @apply pl-12; }
+.md ul.toc li.toc-d3 { @apply pl-[4.5rem]; }
+.md ul.toc .toc-entry { @apply min-w-0; }
+.md ul.toc .toc-dots { @apply min-w-4 flex-1 translate-y-[-0.3em] border-b border-dotted border-muted-foreground/40; }
+.md ul.toc .toc-page { @apply shrink-0 tabular-nums text-muted-foreground; }
+
 .pdfpage canvas { @apply block h-auto w-full; }

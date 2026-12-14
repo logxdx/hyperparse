@@ -52,6 +52,26 @@ function inline(s: string, images: ImageMap): string {
 
 const pipeRow = (line: string) => line.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
 
+// A table of contents as hyperparse writes it ("- 1.1 Reinforcement Learning … 1"): entries with their page numbers
+// right-aligned behind a dotted leader, indented by section depth (1 / 1.1 / 1.1.1). null unless most items end
+// in a page number.
+const PAGE = /^(?:\d{1,4}|[ivxlcdm]+|[IVXLCDM]+)(?:[-–,](?:\d{1,4}|[ivxlcdm]+))*$/;
+function tocList(items: string[], images: ImageMap): string | null {
+  const rows = items.map((t) => {
+    const m = /^(.*?)\s*(?:…\s*)?(\S+)$/.exec(t.trim());
+    return m && PAGE.test(m[2]) && m[1] ? { entry: m[1].replace(/\s*…$/, ""), page: m[2] } : { entry: t.trim(), page: "" };
+  });
+  if (rows.length < 3 || rows.filter((r) => r.page).length * 10 < rows.length * 6) return null;
+  const html = rows.map(({ entry, page }) => {
+    const num = /^\**(\d+(?:\.\d+)*)\**\s/.exec(entry);
+    const depth = num ? Math.min(num[1].split(".").length - 1, 3) : 0;
+    const top = depth === 0 ? " toc-top" : "";
+    return `<li class="toc-d${depth}${top}"><span class="toc-entry">${inline(entry, images)}</span>` +
+      (page ? `<span class="toc-dots"></span><span class="toc-page">${esc(page)}</span>` : "") + "</li>";
+  });
+  return `<ul class="toc">${html.join("")}</ul>`;
+}
+
 export function renderMarkdown(md: string, images: ImageMap): string {
   const lines = md.replace(/\r/g, "").split("\n");
   const out: string[] = [];
@@ -108,6 +128,11 @@ export function renderMarkdown(md: string, images: ImageMap): string {
       const ordered = /^\s*\d/.test(line);
       const items: string[] = [];
       while (i < lines.length && li.test(lines[i])) items.push(lines[i++].replace(li, ""));
+      const toc = !ordered && tocList(items, images);
+      if (toc) {
+        out.push(toc);
+        continue;
+      }
       const tag = ordered ? "ol" : "ul";
       out.push(`<${tag}>` + items.map((t) => `<li>${inline(t, images)}</li>`).join("") + `</${tag}>`);
       continue;
