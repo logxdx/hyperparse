@@ -739,6 +739,7 @@ AssembledPage assemble_page(int page_index, int w, int h, const std::vector<Layo
   } else {
     hp::core::pipeline::maybe_assign_reading_order(true, res.results, res.layout, res.reading_order);
   }
+  mo.toc_rows = true;  // contents pages: one line per entry (both layout pipelines)
   // Image regions: a link to the extracted file, or nothing (no file was written).
   for (const ImageLink &l : images)
     if (l.kind == "stamp") mo.ignore_labels.erase("seal");  // a seal is furniture unless extracted

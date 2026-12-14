@@ -10,6 +10,7 @@
 // equal keys. This file is built with -ffp-contract=off: no FMA contraction.
 
 #include "ordernet/order.h"
+#include "core/markdown/markdown_export.h"
 
 #include <algorithm>
 #include <cctype>
@@ -1088,8 +1089,99 @@ std::string page_markdown(const std::vector<Line> &lines, const std::vector<int>
       if (cls[k] == kSection)
         if (const int d = numbering_depth(blocks[k])) level[k] = std::min(1 + d, 5);
   }
+  // Tables of contents (OrderNet's contents class, or blocks that read like one: the layout model has none, and
+  // numbered entries "9.9 ..." often come out as list blocks): one line per entry instead of one paragraph. On such a
+  // page, a page number that stands alone (often taken for page furniture) joins the contents row or heading it is
+  // level with.
+  auto add_runs = [&](std::vector<hp::core::markdown::TocRun> &runs, const std::vector<int> &blk) {
+    for (int i : blk)
+      runs.push_back({lines[i].box[0], lines[i].box[1], lines[i].box[2], lines[i].box[3],
+                      md ? (*md)[static_cast<size_t>(i)] : lines[i].text});
+  };
+  std::vector<uint8_t> toc(blocks.size(), 0), absorbed(blocks.size(), 0);
+  std::vector<std::vector<int>> extra(blocks.size());
+  for (size_t k = 0; k < blocks.size(); ++k) {
+    if (cls[k] == kToc) {
+      toc[k] = 1;
+      continue;
+    }
+    if (cls[k] == kSection || cls[k] == kHeader || cls[k] == kFooter || cls[k] == kTable || blocks[k].size() < 3) continue;
+    std::vector<hp::core::markdown::TocRun> runs;
+    add_runs(runs, blocks[k]);
+    toc[k] = !hp::core::markdown::toc_markdown(runs, true).empty();
+  }
+  if (std::find(toc.begin(), toc.end(), 1) != toc.end()) {
+    auto stripped = [&](int i) {
+      std::string_view s = lines[i].text;
+      while (!s.empty() && s.front() == ' ') s.remove_prefix(1);
+      while (!s.empty() && s.back() == ' ') s.remove_suffix(1);
+      return s;
+    };
+    auto level_with = [&](int i, int p) {  // line p stands to the right of line i, on the same row
+      const float ov = std::min(lines[i].box[3], lines[p].box[3]) - std::max(lines[i].box[1], lines[p].box[1]);
+      return lines[i].box[2] <= lines[p].box[0] && ov >= 0.5f * std::min(height(i), height(p));
+    };
+    // A heading's page number that the order model put in a contents block (alone on its row there).
+    for (size_t k = 0; k < blocks.size(); ++k) {
+      if (cls[k] != kSection) continue;
+      for (size_t j = 0; j < blocks.size(); ++j) {
+        if (!toc[j]) continue;
+        auto &blk = blocks[j];
+        for (size_t q = 0; q < blk.size(); ++q) {
+          const int p = blk[q];
+          if (!hp::core::markdown::is_page_number(stripped(p))) continue;
+          if (!std::any_of(blocks[k].begin(), blocks[k].end(), [&](int i) { return level_with(i, p); })) continue;
+          const bool alone = std::none_of(blk.begin(), blk.end(), [&](int i) {
+            const float ov = std::min(lines[i].box[3], lines[p].box[3]) - std::max(lines[i].box[1], lines[p].box[1]);
+            return i != p && ov >= 0.5f * std::min(height(i), height(p));
+          });
+          if (!alone) continue;
+          extra[k].push_back(p);
+          blk.erase(blk.begin() + static_cast<long>(q));
+          break;
+        }
+      }
+    }
+    for (size_t j = 0; j < blocks.size(); ++j) {
+      if (toc[j] || cls[j] == kSection || blocks[j].size() != 1) continue;
+      const int p = blocks[j][0];
+      if (!hp::core::markdown::is_page_number(stripped(p))) continue;
+      for (size_t k = 0; k < blocks.size() && !absorbed[j]; ++k) {
+        if (k == j || !(toc[k] || cls[k] == kSection)) continue;
+        for (int i : blocks[k]) {
+          const float ov = std::min(lines[i].box[3], lines[p].box[3]) - std::max(lines[i].box[1], lines[p].box[1]);
+          if (lines[i].box[2] <= lines[p].box[0] && ov >= 0.5f * std::min(height(i), height(p))) {
+            extra[k].push_back(p);
+            absorbed[j] = 1;
+            break;
+          }
+        }
+      }
+    }
+  }
   for (size_t k = 0; k < blocks.size(); ++k) {
     if (k == first_note) parts.push_back("<!-- footnotes -->");  // doc_assembly.h: the page's body ends here
+    if (absorbed[k]) continue;
+    if (toc[k]) {
+      // This contents block and the ones right after it (one entry wraps across OrderNet's block break), with the
+      // page numbers that stood alone.
+      std::vector<hp::core::markdown::TocRun> runs;
+      size_t j = k;
+      for (; j < blocks.size() && (toc[j] || absorbed[j]) && j != first_note; ++j)
+        if (toc[j]) {
+          add_runs(runs, blocks[j]);
+          add_runs(runs, extra[j]);
+        }
+      parts.push_back(hp::core::markdown::toc_markdown(runs, false));
+      k = j - 1;
+      continue;
+    }
+    if (!extra[k].empty()) {  // a heading on a contents page with its page number
+      std::vector<int> blk = blocks[k];
+      blk.insert(blk.end(), extra[k].begin(), extra[k].end());
+      block_part(parts, blk, lines, cls[k], keep_furniture, md, level[k]);
+      continue;
+    }
     block_part(parts, blocks[k], lines, cls[k], keep_furniture, md, level[k]);
   }
   std::string out;

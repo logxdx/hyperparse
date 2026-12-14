@@ -107,7 +107,22 @@ struct MarkdownOptions {
   // Light structure for the PP-DocLayout classes that are not headings: aside_text as a "> " blockquote, each
   // reference_content entry and each table-of-contents line (content) as a "- " item.
   bool class_forms = false;
+  // A text region whose rows read like a table of contents (most end in a page number, some with leader dots)
+  // as one "- " item per row, as class_forms does for the content class.
+  bool toc_rows = false;
 };
+
+// A table of contents from its text runs (lines, or parts of lines) with their boxes: one "- " item per row (an entry
+// and its page number are often separate runs on one row, and a reading order may list a column of entries before
+// the column of page numbers), leader dots shortened to " … ". With `detect`, "" unless the runs look like one: at
+// least 3 rows, most (60%) ending in a page number (arabic, or roman as in front matter), at least one with leaders.
+struct TocRun {
+  float x0, y0, x1, y1;
+  std::string text;
+};
+[[nodiscard]] std::string toc_markdown(const std::vector<TocRun> &runs, bool detect);
+// A page number as a contents page prints it: 1-4 digits, or a roman numeral (one case).
+[[nodiscard]] bool is_page_number(std::string_view w);
 
 // Resolve the Markdown `src` for an image asset (a path or a `data:` URI).
 // Empty (default) => asset.rel_path. Supply this to inline base64 data URIs.

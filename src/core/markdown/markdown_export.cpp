@@ -138,6 +138,112 @@ const std::unordered_set<std::string> &default_ignore_labels() {
   return kIgnore;
 }
 
+bool is_page_number(std::string_view w) {
+  auto one = [](std::string_view p) {
+    if (p.empty() || p.size() > 7) return false;
+    if (std::all_of(p.begin(), p.end(), [](char c) { return c >= '0' && c <= '9'; })) return p.size() <= 4;
+    return std::all_of(p.begin(), p.end(), [](char c) { return std::strchr("ivxlcdm", c) != nullptr; }) ||
+           std::all_of(p.begin(), p.end(), [](char c) { return std::strchr("IVXLCDM", c) != nullptr; });
+  };
+  if (w.empty() || w.size() > 16) return false;
+  // a range or a list: "5-9", "5–9", "10,11"
+  size_t from = 0;
+  for (size_t i = 0; i <= w.size(); ++i) {
+    const bool sep = i == w.size() || w[i] == '-' || w[i] == ',' ||
+                     (i + 2 < w.size() && w.substr(i, 3) == "–");
+    if (!sep) continue;
+    if (!one(w.substr(from, i - from))) return false;
+    if (i < w.size() && w[i] != '-' && w[i] != ',') i += 2;  // the en dash is three bytes
+    from = i + 1;
+  }
+  return true;
+}
+
+std::string toc_markdown(const std::vector<TocRun> &runs, bool detect) {
+  struct Row { float y0, y1; std::vector<size_t> items; };
+  std::vector<size_t> by_y(runs.size());
+  for (size_t i = 0; i < runs.size(); ++i) by_y[i] = i;
+  std::stable_sort(by_y.begin(), by_y.end(),
+                   [&](size_t a, size_t b) { return runs[a].y0 + runs[a].y1 < runs[b].y0 + runs[b].y1; });
+  std::vector<Row> rows;
+  for (size_t i : by_y) {
+    const TocRun &r = runs[i];
+    if (!rows.empty()) {
+      Row &q = rows.back();
+      const float ov = std::min(r.y1, q.y1) - std::max(r.y0, q.y0);
+      if (ov >= 0.5f * std::min(r.y1 - r.y0, q.y1 - q.y0)) {
+        q.items.push_back(i);
+        q.y0 = std::min(q.y0, r.y0), q.y1 = std::max(q.y1, r.y1);
+        continue;
+      }
+    }
+    rows.push_back({r.y0, r.y1, {i}});
+  }
+  struct Item {
+    std::string text;
+    bool leader;
+  };
+  std::vector<Item> raw;
+  for (Row &row : rows) {
+    std::sort(row.items.begin(), row.items.end(), [&](size_t a, size_t b) { return runs[a].x0 < runs[b].x0; });
+    std::string item;
+    for (size_t i : row.items) {
+      const std::string s = trim(runs[i].text);
+      if (!s.empty()) item += (item.empty() ? "" : " ") + s;
+    }
+    std::string o;  // leader dots: a run of 4+ dots (spaces between allowed) -> " … "
+    bool leader = false;
+    for (size_t i = 0; i < item.size();) {
+      size_t j = i, dots = 0;
+      while (j < item.size() && (item[j] == '.' || item[j] == ' ')) dots += item[j++] == '.';
+      if (dots >= 4 || (dots >= 2 && is_page_number(trim(item.substr(j))))) {
+        while (!o.empty() && o.back() == ' ') o.pop_back();
+        o += " \u2026 ";
+        i = j;
+        leader = true;
+      } else {
+        o.append(item, i, std::max(j, i + 1) - i);
+        i = std::max(j, i + 1);
+      }
+    }
+    o = trim(o);
+    if (!o.empty()) raw.push_back({std::move(o), leader});
+  }
+  // An entry wrapped onto a second row: a row without a page number at its end continues on the next one unless
+  // that row starts a new entry (a section number "7.5", a part numeral "II", or a marked "*7.5").
+  auto last_word = [](const std::string &s) {
+    const size_t sp = s.find_last_of(' ');
+    return sp == std::string::npos ? std::string_view() : std::string_view(s).substr(sp + 1);
+  };
+  auto starts_entry = [](const std::string &s) {
+    std::string_view w(s);
+    w = w.substr(0, w.find(' '));
+    while (!w.empty() && w.front() == '*') w.remove_prefix(1);
+    if (w.empty()) return false;
+    if (std::all_of(w.begin(), w.end(), [](char ch) { return (ch >= '0' && ch <= '9') || ch == '.'; }))
+      return w.front() != '.';
+    return std::all_of(w.begin(), w.end(), [](char ch) { return std::strchr("IVXLC", ch) != nullptr; });
+  };
+  std::vector<std::string> items;
+  int numbered = 0, leaders = 0;
+  bool open = false;  // the last item has no page number yet
+  for (Item &it : raw) {
+    if (open && !starts_entry(it.text)) {
+      items.back() += " " + it.text;
+    } else {
+      items.push_back(std::move(it.text));
+    }
+    leaders += it.leader;
+    open = !is_page_number(last_word(items.back()));
+  }
+  for (const std::string &it : items) numbered += is_page_number(last_word(it));
+  const int n = static_cast<int>(items.size());
+  if (detect && (n < 3 || leaders == 0 || numbered * 10 < n * 6)) return {};
+  std::string q;
+  for (const std::string &it : items) q += (q.empty() ? "- " : "\n- ") + it;
+  return q;
+}
+
 std::string render_markdown(const pipeline::OcrPipelineResult &res,
                             const MarkdownOptions &opts,
                             std::vector<MarkdownAsset> *assets_out,
@@ -385,6 +491,16 @@ std::string render_markdown(const pipeline::OcrPipelineResult &res,
     return out;
   };
 
+  auto toc_list = [&](int li, bool detect) -> std::string {
+    std::vector<TocRun> runs;
+    for (int ri : members[li]) {
+      const auto r = hp::core::aabb(results[ri].box);
+      runs.push_back({static_cast<float>(r[0]), static_cast<float>(r[1]), static_cast<float>(r[2]),
+                      static_cast<float>(r[3]), results[ri].text});
+    }
+    return toc_markdown(runs, detect);
+  };
+
   std::vector<std::string> parts;
   bool refs_open = false;
 
@@ -528,37 +644,7 @@ std::string render_markdown(const pipeline::OcrPipelineResult &res,
       }
       parts.push_back(q.empty() ? "> " + text : q);
     } else if (opts.class_forms && label == "content") {
-      // A table of contents: one item per row (an entry and its page number are often separate runs on one row),
-      // leader dots shortened to " … ".
-      std::vector<std::vector<int>> rows;
-      for (int ri : members[li]) {
-        const auto r = hp::core::aabb(results[ri].box);
-        if (!rows.empty()) {
-          const auto q = hp::core::aabb(results[rows.back().front()].box);
-          const int ov = std::min(r[3], q[3]) - std::max(r[1], q[1]);
-          if (ov >= 0.5 * std::min(r[3] - r[1], q[3] - q[1])) { rows.back().push_back(ri); continue; }
-        }
-        rows.push_back({ri});
-      }
-      std::string q;
-      for (auto &row : rows) {
-        std::sort(row.begin(), row.end(), [&](int a, int b) { return hp::core::aabb(results[a].box)[0] < hp::core::aabb(results[b].box)[0]; });
-        std::string item;
-        for (int ri : row) {
-          const std::string t = trim(results[ri].text);
-          if (!t.empty()) item += (item.empty() ? "" : " ") + t;
-        }
-        // leader dots: a run of 4+ dots (spaces between allowed) -> " … "
-        std::string o;
-        for (size_t i = 0; i < item.size();) {
-          size_t j = i, dots = 0;
-          while (j < item.size() && (item[j] == '.' || item[j] == ' ')) dots += item[j++] == '.';
-          if (dots >= 4) { while (!o.empty() && o.back() == ' ') o.pop_back(); o += " \u2026 "; i = j; }
-          else { o.append(item, i, std::max(j, i + 1) - i); i = std::max(j, i + 1); }
-        }
-        o = trim(o);
-        if (!o.empty()) q += (q.empty() ? "- " : "\n- ") + o;
-      }
+      const std::string q = toc_list(li, false);
       parts.push_back(q.empty() ? text : q);
     } else if (opts.class_forms && label == "reference_content") {
       parts.push_back("- " + text);
@@ -575,7 +661,14 @@ std::string render_markdown(const pipeline::OcrPipelineResult &res,
       parts.push_back("- " + text);
     } else {
       // text, vertical_text, content, aside_text, footnote, vision_footnote,
-      // SupplementaryRegion, and any unknown label → plain paragraph (or list items).
+      // SupplementaryRegion, and any unknown label → plain paragraph (or list items), or a table of contents
+      // when the lines look like one (opts.toc_rows; the layout model has no contents class).
+      if (opts.toc_rows && (label == "text" || label == "content")) {
+        if (std::string toc = toc_list(li, true); !toc.empty()) {
+          parts.push_back(std::move(toc));
+          continue;
+        }
+      }
       std::string list = as_list(li);
       parts.push_back(list.empty() ? text : std::move(list));
     }
