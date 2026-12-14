@@ -521,8 +521,86 @@ std::string table_html(const std::vector<Box> &boxes, const std::vector<std::str
 }
 
 // _block_part: one block's markdown appended to parts (nothing for dropped furniture).
+// A text block's lines joined where the page wrapped them, broken where the author did:
+//  - a new paragraph or item, from indentation against the left edge most of the block's lines share (in the
+//    line's column): a line there followed by one indented 1.5+ characters (a first-line indent), or one standing
+//    out 3+ characters to the left (a hanging indent: references, numbered questions);
+//  - a list of lines (contents without page numbers, an address, verse, names with titles): a block of 4+ lines
+//    that all end with more than a fifth of the column to spare (prose fills its lines, whatever one line does).
+// The lines between breaks join as before (hyphens, URLs, CJK). Pieces of one line each (a list of lines) are
+// kept as Markdown line breaks, longer pieces become paragraphs. On 230 OmniDocBench pages of ten kinds (half
+// to choose the thresholds, half to check them) this finds half the paragraph breaks inside a block at 0.9
+// precision; the room at a single line's end does not tell (typesetters break paragraphs as a whole, and narrow
+// columns end lines early). `col_right[k]`: the right edge of the text column line blk[k] sits in
+// (page_markdown), or -inf: a block can run on from one column into the next, and a short list's own widest
+// line is no measure of its column.
+std::string join_wrapped(const std::vector<int> &blk, const std::vector<Line> &lines,
+                         const std::vector<std::u32string> &texts, const std::vector<float> *col_right) {
+  const size_t n = blk.size();
+  if (n < 2) return join_lines(texts);
+  // per line k >= 1, about the break before it: a candidate (a new row after a line not ending in a hyphen),
+  // an indentation break, a line before it ending well short of its column
+  std::vector<uint8_t> cand(n, 0), brk(n, 0), short_end(n, 0);
+  std::vector<float> x0s;
+  for (size_t k = 1; k < n; ++k) {
+    const Line &a = lines[blk[k - 1]], &b = lines[blk[k]];
+    const std::u32string s = py::utf32(b.text), prev = py::utf32(a.text);
+    const std::u32string_view t = py::strip(s), p = py::strip(prev);
+    const bool next_row = b.box[1] >= a.box[1] + 0.5f * (a.box[3] - a.box[1]);
+    if (!next_row || t.empty() || p.empty() || p.back() == U'-') continue;
+    cand[k] = 1;
+    // the column: this block's lines that share line a's horizontal span, and the page's column edge
+    float right = col_right ? (*col_right)[k - 1] : -1e30f, left = a.box[0];
+    x0s.clear();
+    for (int i : blk)
+      if (std::min(lines[i].box[2], a.box[2]) > std::max(lines[i].box[0], a.box[0])) {
+        right = std::max(right, lines[i].box[2]), left = std::min(left, lines[i].box[0]);
+        x0s.push_back(lines[i].box[0]);
+      }
+    size_t word = 0;
+    while (word < t.size() && !py::isspace(t[word])) ++word;
+    int wide = 0, wword = 0;  // lengths in Latin-letter widths (a CJK character is about two)
+    for (char32_t c : t) wide += py::is_wide(c) ? 2 : 1;
+    for (size_t i = 0; i < word; ++i) wword += py::is_wide(t[i]) ? 2 : 1;
+    const float per_char = std::max((b.box[2] - b.box[0]) / static_cast<float>(std::max(wide, 1)), 1e-3f);
+    // the usual left edge: the densest one-character window of the column's line starts
+    std::sort(x0s.begin(), x0s.end());
+    float edge = a.box[0];
+    for (size_t i = 0, j = 0, best = 0; i < x0s.size(); ++i) {
+      while (x0s[i] - x0s[j] > per_char) ++j;
+      if (i - j + 1 > best) best = i - j + 1, edge = x0s[j];
+    }
+    const float ind_a = (a.box[0] - edge) / per_char, ind_b = (b.box[0] - edge) / per_char;
+    brk[k] = x0s.size() >= 3 && std::abs(ind_a) < 1.0f && (ind_b >= 1.5f || ind_b <= -3.0f);
+    const float room = (right - a.box[2]) / per_char - static_cast<float>(wword + 1);  // spare after the next word
+    short_end[k] = room > std::max(3.0f, 0.2f * (right - left) / per_char);
+  }
+  size_t n_cand = 0, n_short = 0;
+  for (size_t k = 1; k < n; ++k) n_cand += cand[k], n_short += cand[k] && short_end[k];
+  if (n_cand >= 3 && n_short == n_cand)
+    for (size_t k = 1; k < n; ++k) brk[k] |= cand[k];
+  std::vector<std::vector<std::u32string>> pieces{{texts[0]}};
+  for (size_t k = 1; k < n; ++k) {
+    if (brk[k])
+      pieces.push_back({texts[k]});
+    else
+      pieces.back().push_back(texts[k]);
+  }
+  if (pieces.size() == 1) return join_lines(texts);
+  const bool line_list = std::all_of(pieces.begin(), pieces.end(), [](const auto &q) { return q.size() == 1; });
+  std::string out;
+  for (const auto &q : pieces) {
+    const std::string s = join_lines(q);
+    if (s.empty()) continue;
+    if (!out.empty()) out += line_list ? "  \n" : "\n\n";  // "  \n": a Markdown line break
+    out += s;
+  }
+  return out;
+}
+
 void block_part(std::vector<std::string> &parts, const std::vector<int> &blk, const std::vector<Line> &lines,
-                int cls, bool keep_furniture, const std::vector<std::string> *md, int level = 2) {
+                int cls, bool keep_furniture, const std::vector<std::string> *md, int level = 2,
+                const std::vector<float> *col_right = nullptr) {
   if ((cls == kHeader || cls == kFooter) && !keep_furniture) return;
   // Styled Markdown per line when given (style_md.h); section headings keep plain text (a
   // uniformly bold heading line is not re-emphasised), and table cells always do.
@@ -548,6 +626,8 @@ void block_part(std::vector<std::string> &parts, const std::vector<int> &blk, co
     std::vector<std::string> ct;
     for (int i : blk) ct.push_back(lines[i].text);
     parts.push_back(table_html(boxes_of(lines, blk), ct));
+  } else if (cls == kList && !std::any_of(texts.begin(), texts.end(), [](const auto &t) { return item_start(t); })) {
+    parts.push_back(join_wrapped(blk, lines, texts, col_right));  // a list without markers: its lines are its items
   } else if (cls == kList) {
     std::vector<std::vector<std::u32string>> items;
     for (const auto &t : texts) {
@@ -563,7 +643,7 @@ void block_part(std::vector<std::string> &parts, const std::vector<int> &blk, co
     }
     parts.push_back(std::move(s));
   } else {
-    parts.push_back(join_lines(texts));
+    parts.push_back(join_wrapped(blk, lines, texts, col_right));
   }
 }
 
@@ -1183,6 +1263,39 @@ std::string page_markdown(const std::vector<Line> &lines, const std::vector<int>
         toc[k] = 1;
     }
   }
+  // The right edge of the text column each line sits in, for telling the author's line breaks from wrapping
+  // (join_wrapped): where the wrapped lines of paragraphs (blocks of 3+ lines, last lines left out) that share the
+  // line's horizontal span end, the edge most of them share (a full-width abstract over a column is outvoted);
+  // never past text beside the line (the next column). Lines with no such paragraphs: -inf (own block only).
+  std::vector<std::pair<float, float>> wrapped_spans;  // (x0, x1)
+  for (size_t k = 0; k < blocks.size(); ++k)
+    if ((cls[k] == 0 || cls[k] == kList) && blocks[k].size() >= 3)
+      for (size_t q = 0; q + 1 < blocks[k].size(); ++q)
+        wrapped_spans.push_back({lines[blocks[k][q]].box[0], lines[blocks[k][q]].box[2]});
+  auto column_rights = [&](size_t k) {
+    std::vector<float> out(blocks[k].size(), -1e30f);
+    std::vector<float> ends;
+    for (size_t q = 0; q < blocks[k].size(); ++q) {
+      const Box &a = lines[blocks[k][q]].box;
+      const float tol = 2.0f * height(blocks[k][q]);
+      ends.clear();
+      for (const auto &[x0, x1] : wrapped_spans)
+        if (std::min(x1, a[2]) - std::max(x0, a[0]) >= 0.5f * (a[2] - a[0])) ends.push_back(x1);
+      if (ends.empty()) continue;
+      std::sort(ends.begin(), ends.end());
+      size_t best_n = 0, j = 0;
+      float best = -1e30f;
+      for (size_t i = 0; i < ends.size(); ++i) {  // the window of `tol` holding the most line ends
+        while (ends[i] - ends[j] > tol) ++j;
+        if (i - j + 1 >= best_n) best_n = i - j + 1, best = ends[i];
+      }
+      float bound = 1e30f;
+      for (const Line &l : lines)
+        if (l.box[0] > a[2] && std::min(a[3], l.box[3]) - std::max(a[1], l.box[1]) > 0) bound = std::min(bound, l.box[0]);
+      out[q] = std::min(best, bound - 0.5f * height(blocks[k][q]));
+    }
+    return out;
+  };
   for (size_t k = 0; k < blocks.size(); ++k) {
     if (k == first_note) parts.push_back("<!-- footnotes -->");  // doc_assembly.h: the page's body ends here
     if (absorbed[k]) continue;
@@ -1206,7 +1319,12 @@ std::string page_markdown(const std::vector<Line> &lines, const std::vector<int>
       block_part(parts, blk, lines, cls[k], keep_furniture, md, level[k]);
       continue;
     }
-    block_part(parts, blocks[k], lines, cls[k], keep_furniture, md, level[k]);
+    if ((cls[k] == 0 || cls[k] == kList) && blocks[k].size() >= 2) {
+      const std::vector<float> cr = column_rights(k);
+      block_part(parts, blocks[k], lines, cls[k], keep_furniture, md, level[k], &cr);
+    } else {
+      block_part(parts, blocks[k], lines, cls[k], keep_furniture, md, level[k]);
+    }
   }
   std::string out;
   for (const auto &p : parts) {

@@ -141,7 +141,8 @@ export function renderMarkdown(md: string, images: ImageMap): string {
     while (i < lines.length && lines[i].trim() && !/^(#{1,6}\s|```|\s*\$\$|\s*<table)/i.test(lines[i]) && !li.test(lines[i]))
       buf.push(lines[i++]);
     if (!buf.length) buf.push(lines[i++]);
-    out.push(`<p>${inline(buf.join("\n"), images).replace(/\n/g, " ")}</p>`);
+    // "  \n" (two trailing spaces) is a Markdown line break: hyperparse keeps the author's lines that way
+    out.push(`<p>${inline(buf.join("\n"), images).replace(/ {2,}\n/g, "<br>").replace(/\n/g, " ")}</p>`);
   }
   return out.join("\n");
 }
