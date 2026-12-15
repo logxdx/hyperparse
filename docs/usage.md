@@ -14,14 +14,24 @@
 hyperparse <in.pdf> [options]
 ```
 
+With neither `--md` nor `--out`, the Markdown goes to standard output, and progress and the
+summary go to stderr, so `hyperparse doc.pdf | less` or `hyperparse doc.pdf 2>/dev/null > doc.md`
+work as they read. `-` as `FILE` means standard output:
+
+```sh
+hyperparse doc.pdf                           # Markdown to the terminal
+hyperparse doc.pdf --out - | jq .            # JSON lines to the terminal, a page at a time
+hyperparse doc.pdf --md doc.md --out -       # Markdown to a file, JSON to the terminal
+```
+
 | Option | Description |
 |---|---|
-| `--md FILE` | Write the whole document as Markdown. |
-| `--out FILE` | Write one JSON object per page (regions, lines, formulas, tables, reading order). |
+| `--md FILE` | Write the whole document as Markdown (default: standard output). |
+| `--out FILE` | Write one JSON object per page (regions, lines, formulas, tables, reading order). `--out -` alone prints the JSON instead of the Markdown. |
 | `--ocr auto\|all\|none` | `auto` keeps a usable text layer and runs OCR on the rest (default). `all` runs OCR on every page. `none` uses only the text layer and the layout. |
 | `--dpi N` | Render resolution for pages that need OCR (default 150). |
 | `--extract LIST` | Save regions as PNG files. See below. |
-| `--extract-dir DIR` | Folder for the saved images (default `<name>_images/` next to the Markdown file). |
+| `--extract-dir DIR` | Folder for the saved images (default `<name>_images/` next to the Markdown file, or in the current folder when the Markdown goes to standard output). |
 | `--det-model`, `--rec-model`, `--ocr-model` | OCR model size for detection, recognition, or both: `tiny` (default), `small` or `medium`. `--rec-model nano` reads Latin lines with OCRia-nano-1's recognizer (INT8) and leaves other scripts to PP-OCRv6 tiny: IDL scans word F1 0.892 -> 0.915, slightly lower on old math scans and rotated pages. |
 | `--no-formula` | Skip formula recognition. |
 | `--no-tables` | Load no table model (neither LayoutNet nor the table-cell detector) and build tables from text positions. |

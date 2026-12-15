@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <iostream>
 #include <iterator>
 #include <stdexcept>
 #include <string>
@@ -35,17 +36,20 @@ constexpr const char *kUsage =
     "                  [--no-tables] [--no-ordernet] [--no-scripts] [--ocr none]\n"
     "\n"
     "Parses a PDF on the GPU into layout regions, text lines, tables, formulas (LaTeX) and\n"
-    "Markdown. Results go to --out and/or --md; progress and a summary go to stderr (--log-level).\n"
+    "Markdown. With neither --md nor --out the Markdown goes to standard output; progress and a\n"
+    "summary always go to stderr (--log-level).\n"
     "\n"
-    "Output:\n"
-    "  --out FILE             one JSON object per page (layout, lines, formulas, tables, order)\n"
-    "  --md FILE              Markdown of the whole document\n"
+    "Output (FILE - is standard output):\n"
+    "  --md FILE              Markdown of the whole document (default: standard output)\n"
+    "  --out FILE             one JSON object per page (layout, lines, formulas, tables, order);\n"
+    "                         --out - alone prints the JSON instead of the Markdown\n"
     "  --extract LIST         save layout regions as PNG, comma-separated: images (pictures,\n"
     "                         charts, chemical structures, stamps; with v4 also header and\n"
     "                         footer logos), tables, formulas, all, or class names (code-block,\n"
     "                         title, seal, ...). Images are linked in the Markdown where they\n"
     "                         stand, tables just before their table\n"
-    "  --extract-dir DIR      where the PNGs go (default: <md or out or pdf name>_images/)\n"
+    "  --extract-dir DIR      where the PNGs go (default: <md or out or pdf name>_images/; the\n"
+    "                         pdf name in the current folder when the Markdown goes to stdout)\n"
     "\n"
     "Layout pipeline:\n"
     "  --layout-model M       dfine (default): D-FINE layout (12 classes), OrderNet reading\n"
@@ -113,6 +117,9 @@ constexpr const char *kUsage =
     "%s"
     "\n"
     "  -h, --help             show this help\n";
+
+// An output path that names a file: not empty (no output) and not "-" (standard output).
+bool is_file(const std::string &path) { return !path.empty() && path != "-"; }
 
 int to_int(const std::string &flag, const std::string &v) {
   char *end = nullptr;
@@ -211,6 +218,8 @@ Args parse_args(int argc, char **argv) {
   }
   if (a.pdf.empty() && !a.prepare_only)
     throw std::runtime_error("no input PDF (see hyperparse --help)");
+  if (a.md.empty() && a.out.empty()) a.md = "-";  // no output named: Markdown to standard output
+  if (a.md == "-" && a.out == "-") throw std::runtime_error("--md - and --out - both name standard output; give one a file");
   a.engine.models.ocr = a.parse.ocr != hp::OcrMode::kNone;  // don't load det/rec that cannot run
   return a;
 }
@@ -303,15 +312,21 @@ int main(int argc, char **argv) try {
   if (a.parse.extract) {
     if (!a.extract_dir.empty()) ext_dir = a.extract_dir;
     else {
-      const fs::path base = !a.md.empty() ? fs::path(a.md) : !a.out.empty() ? fs::path(a.out) : fs::path(a.pdf).filename();
+      const fs::path base = is_file(a.md) ? fs::path(a.md) : is_file(a.out) ? fs::path(a.out) : fs::path(a.pdf).filename();
       ext_dir = base.parent_path() / (base.stem().string() + "_images");
     }
     fs::create_directories(ext_dir);
-    const fs::path md_dir = fs::absolute(a.md.empty() ? fs::path(".") : fs::path(a.md).parent_path());
+    const fs::path md_dir = fs::absolute(is_file(a.md) ? fs::path(a.md).parent_path() : fs::path("."));
     a.parse.extract_link_prefix = fs::absolute(ext_dir).lexically_normal().lexically_relative(md_dir.lexically_normal()).generic_string() + "/";
   }
-  std::ofstream out;
-  if (!a.out.empty()) out.open(a.out);
+  std::ofstream out_file;
+  std::ostream *out = nullptr;  // JSON lines: a file, standard output or none
+  if (a.out == "-") out = &std::cout;
+  else if (!a.out.empty()) {
+    out_file.open(a.out);
+    if (!out_file) throw std::runtime_error("cannot write " + a.out);
+    out = &out_file;
+  }
   std::vector<std::string> md_pages;
   const hp::ParseStats stats = engine.parse(pdf, a.parse, [&](hp::PageResult &&p) {
     if (!p.ok) {
@@ -328,18 +343,24 @@ int main(int argc, char **argv) try {
       if (!f) throw std::runtime_error("cannot write " + (ext_dir / im.name).string());
       ++n_images;
     }
-    if (out.is_open()) out << hp::page_to_json(p, false).dump() << '\n';
+    if (out) *out << hp::page_to_json(p, false).dump() << '\n' << std::flush;  // a page at a time down a pipe
   });
   if (!a.warmup) model_info();
   if (a.parse.extract) HP_LOG_INFO("parse", "regions extracted", "images", n_images, "dir", ext_dir.string());
+  if (out && !*out) throw std::runtime_error("cannot write " + a.out);
   if (!a.md.empty()) {
-    std::ofstream md(a.md);
+    std::ofstream md_file;
+    if (a.md != "-") md_file.open(a.md);
+    std::ostream &md = a.md == "-" ? std::cout : md_file;
+    if (!md) throw std::runtime_error("cannot write " + a.md);
     md_pages.resize(static_cast<size_t>(std::max(stats.pages, 0)));
     const hp::DocAssemblyStats ds = hp::assemble_document(md_pages);
     HP_LOG_DEBUG("parse", "document assembled", "furniture_blocks_left_out", ds.furniture_blocks,
                  "paragraphs_joined_across_pages", ds.joined_paragraphs);
     for (int p = 0; p < stats.pages; ++p)
       md << "<!-- page " << p + 1 << " -->\n\n" << (p < static_cast<int>(md_pages.size()) ? md_pages[p] : "") << "\n\n";
+    md.flush();
+    if (!md) throw std::runtime_error("cannot write " + a.md);
   }
   print_stats(stats, engine.config().assembly_threads,
               engine.config().models.layout == "v4" ? "PP-DocLayoutV4" : "OrderNet");

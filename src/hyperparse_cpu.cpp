@@ -30,7 +30,7 @@ constexpr const char *kUsage =
     "\n"
     "usage: hyperparse_cpu [--md FILE] [--pages A-B] [--log-level L] in.pdf\n"
     "\n"
-    "  --md FILE     Markdown of the whole document (default: standard output)\n"
+    "  --md FILE     Markdown of the whole document (default, or FILE -: standard output)\n"
     "  --pages A-B   only pages A..B (1-based, inclusive; A alone for one page)\n"
     "\n"
     "%s"
@@ -174,7 +174,7 @@ int main(int argc, char **argv) try {
   std::string out;
   for (size_t i = 0; i < pages.size(); ++i)
     out += "<!-- page " + std::to_string(first + static_cast<int>(i)) + " -->\n\n" + pages[i] + "\n\n";
-  if (a.md.empty()) {
+  if (a.md.empty() || a.md == "-") {
     std::fwrite(out.data(), 1, out.size(), stdout);
   } else {
     std::ofstream md(a.md, std::ios::binary);
