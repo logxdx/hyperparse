@@ -153,7 +153,7 @@ Args parse_args(int argc, char **argv) {
     else if (k == "--log-format") hp::core::log::set_format_flag(next());
     else if (k == "-v" || k == "--verbose") hp::core::log::set_level(hp::core::log::Level::Debug);
     else if (k == "-q" || k == "--quiet") hp::core::log::set_level(hp::core::log::Level::Warning);
-    else if (k == "--json" || k == "--out") a.json = next();  // --out: the old name
+    else if (k == "--json") a.json = next();
     else if (k == "--md") a.md = next();
     else if (k == "--dpi") a.parse.ocr_dpi = to_int(k, next());
     else if (k == "--det-side") a.engine.models.det_max_side = to_int(k, next());
