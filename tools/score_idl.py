@@ -1,5 +1,5 @@
 """Word-level F1 of hyperparse output vs the IDL dataset's Textract OCR (pixparse/idl-wds).
-  python tools/score_idl.py <idl_scans_dir> <out.jsonl> [...]   (out.jsonl: hyperparse --out of the
+  python tools/score_idl.py <idl_scans_dir> <out.jsonl> [...]   (out.jsonl: hyperparse --json of the
   merged PDF of the sorted *.pdf in idl_scans_dir)
 """
 import json, re, subprocess, sys, collections, glob, os

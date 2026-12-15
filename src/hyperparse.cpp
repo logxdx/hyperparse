@@ -36,19 +36,19 @@ constexpr const char *kUsage =
     "                  [--no-tables] [--no-ordernet] [--no-scripts] [--ocr none]\n"
     "\n"
     "Parses a PDF on the GPU into layout regions, text lines, tables, formulas (LaTeX) and\n"
-    "Markdown. With neither --md nor --out the Markdown goes to standard output; progress and a\n"
+    "Markdown. With neither --md nor --json the Markdown goes to standard output; progress and a\n"
     "summary always go to stderr (--log-level).\n"
     "\n"
     "Output (FILE - is standard output):\n"
     "  --md FILE              Markdown of the whole document (default: standard output)\n"
-    "  --out FILE             one JSON object per page (layout, lines, formulas, tables, order);\n"
-    "                         --out - alone prints the JSON instead of the Markdown\n"
+    "  --json FILE            one JSON object per page (layout, lines, formulas, tables, order);\n"
+    "                         --json - alone prints the JSON instead of the Markdown\n"
     "  --extract LIST         save layout regions as PNG, comma-separated: images (pictures,\n"
     "                         charts, chemical structures, stamps; with v4 also header and\n"
     "                         footer logos), tables, formulas, all, or class names (code-block,\n"
     "                         title, seal, ...). Images are linked in the Markdown where they\n"
     "                         stand, tables just before their table\n"
-    "  --extract-dir DIR      where the PNGs go (default: <md or out or pdf name>_images/; the\n"
+    "  --extract-dir DIR      where the PNGs go (default: <md or json or pdf name>_images/; the\n"
     "                         pdf name in the current folder when the Markdown goes to stdout)\n"
     "\n"
     "Layout pipeline:\n"
@@ -129,7 +129,7 @@ int to_int(const std::string &flag, const std::string &v) {
 }
 
 struct Args {
-  std::string pdf, out, md, extract_dir;
+  std::string pdf, json, md, extract_dir;
   hp::EngineConfig engine;
   hp::ParseOptions parse;
   bool warmup = false;
@@ -153,7 +153,7 @@ Args parse_args(int argc, char **argv) {
     else if (k == "--log-format") hp::core::log::set_format_flag(next());
     else if (k == "-v" || k == "--verbose") hp::core::log::set_level(hp::core::log::Level::Debug);
     else if (k == "-q" || k == "--quiet") hp::core::log::set_level(hp::core::log::Level::Warning);
-    else if (k == "--out") a.out = next();
+    else if (k == "--json" || k == "--out") a.json = next();  // --out: the old name
     else if (k == "--md") a.md = next();
     else if (k == "--dpi") a.parse.ocr_dpi = to_int(k, next());
     else if (k == "--det-side") a.engine.models.det_max_side = to_int(k, next());
@@ -218,8 +218,8 @@ Args parse_args(int argc, char **argv) {
   }
   if (a.pdf.empty() && !a.prepare_only)
     throw std::runtime_error("no input PDF (see hyperparse --help)");
-  if (a.md.empty() && a.out.empty()) a.md = "-";  // no output named: Markdown to standard output
-  if (a.md == "-" && a.out == "-") throw std::runtime_error("--md - and --out - both name standard output; give one a file");
+  if (a.md.empty() && a.json.empty()) a.md = "-";  // no output named: Markdown to standard output
+  if (a.md == "-" && a.json == "-") throw std::runtime_error("--md - and --json - both name standard output; give one a file");
   a.engine.models.ocr = a.parse.ocr != hp::OcrMode::kNone;  // don't load det/rec that cannot run
   return a;
 }
@@ -312,7 +312,7 @@ int main(int argc, char **argv) try {
   if (a.parse.extract) {
     if (!a.extract_dir.empty()) ext_dir = a.extract_dir;
     else {
-      const fs::path base = is_file(a.md) ? fs::path(a.md) : is_file(a.out) ? fs::path(a.out) : fs::path(a.pdf).filename();
+      const fs::path base = is_file(a.md) ? fs::path(a.md) : is_file(a.json) ? fs::path(a.json) : fs::path(a.pdf).filename();
       ext_dir = base.parent_path() / (base.stem().string() + "_images");
     }
     fs::create_directories(ext_dir);
@@ -321,10 +321,10 @@ int main(int argc, char **argv) try {
   }
   std::ofstream out_file;
   std::ostream *out = nullptr;  // JSON lines: a file, standard output or none
-  if (a.out == "-") out = &std::cout;
-  else if (!a.out.empty()) {
-    out_file.open(a.out);
-    if (!out_file) throw std::runtime_error("cannot write " + a.out);
+  if (a.json == "-") out = &std::cout;
+  else if (!a.json.empty()) {
+    out_file.open(a.json);
+    if (!out_file) throw std::runtime_error("cannot write " + a.json);
     out = &out_file;
   }
   std::vector<std::string> md_pages;
@@ -347,7 +347,7 @@ int main(int argc, char **argv) try {
   });
   if (!a.warmup) model_info();
   if (a.parse.extract) HP_LOG_INFO("parse", "regions extracted", "images", n_images, "dir", ext_dir.string());
-  if (out && !*out) throw std::runtime_error("cannot write " + a.out);
+  if (out && !*out) throw std::runtime_error("cannot write " + a.json);
   if (!a.md.empty()) {
     std::ofstream md_file;
     if (a.md != "-") md_file.open(a.md);

@@ -32,7 +32,7 @@ ninja -C build
 cmake --install build            # installs to dist/, links the binaries into ~/.local/bin
 
 hyperparse --prepare-models      # first run only: fetch the models, build the engines (~12 min)
-hyperparse doc.pdf               # Markdown to the terminal; --md doc.md for a file, --out - for JSON
+hyperparse doc.pdf               # Markdown to the terminal; --md doc.md for a file, --json - for JSON
 hyperparse_server --port 8080    # web interface at http://localhost:8080, API docs at /docs
 ```
 

@@ -1,7 +1,7 @@
 """OCR accuracy against the PDF's own text layer (ground truth on born-digital pages).
 
-  hyperparse doc.pdf --ocr none --out text.jsonl     # text-layer lines
-  hyperparse doc.pdf --ocr all  --out ocr.jsonl      # OCR lines for every page
+  hyperparse doc.pdf --ocr none --json text.jsonl     # text-layer lines
+  hyperparse doc.pdf --ocr all  --json ocr.jsonl      # OCR lines for every page
   python tools/ocr_vs_textlayer.py text.jsonl ocr.jsonl
 
 Bag-of-words F1 per page (case-folded, punctuation stripped), over pages whose text

@@ -14,20 +14,20 @@
 hyperparse <in.pdf> [options]
 ```
 
-With neither `--md` nor `--out`, the Markdown goes to standard output, and progress and the
+With neither `--md` nor `--json`, the Markdown goes to standard output, and progress and the
 summary go to stderr, so `hyperparse doc.pdf | less` or `hyperparse doc.pdf 2>/dev/null > doc.md`
 work as they read. `-` as `FILE` means standard output:
 
 ```sh
 hyperparse doc.pdf                           # Markdown to the terminal
-hyperparse doc.pdf --out - | jq .            # JSON lines to the terminal, a page at a time
-hyperparse doc.pdf --md doc.md --out -       # Markdown to a file, JSON to the terminal
+hyperparse doc.pdf --json - | jq .           # JSON lines to the terminal, a page at a time
+hyperparse doc.pdf --md doc.md --json -      # Markdown to a file, JSON to the terminal
 ```
 
 | Option | Description |
 |---|---|
 | `--md FILE` | Write the whole document as Markdown (default: standard output). |
-| `--out FILE` | Write one JSON object per page (regions, lines, formulas, tables, reading order). `--out -` alone prints the JSON instead of the Markdown. |
+| `--json FILE` | Write one JSON object per page (regions, lines, formulas, tables, reading order). `--json -` alone prints the JSON instead of the Markdown. |
 | `--ocr auto\|all\|none` | `auto` keeps a usable text layer and runs OCR on the rest (default). `all` runs OCR on every page. `none` uses only the text layer and the layout. |
 | `--dpi N` | Render resolution for pages that need OCR (default 150). |
 | `--extract LIST` | Save regions as PNG files. See below. |

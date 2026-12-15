@@ -3,7 +3,7 @@
 
 Uploads every PDF in a directory as its own /parse request from several
 concurrent clients (honouring 503 + Retry-After, like a real client), writes
-the pages in merged-document order as JSON lines (the hyperparse --out format, so
+the pages in merged-document order as JSON lines (the hyperparse --json format, so
 tools/score_idl.py can score them), and reports throughput and latency. With
 --stream, larger documents are streamed through /parse/stream at the same
 time, so the queue mixes request kinds as it would in production.

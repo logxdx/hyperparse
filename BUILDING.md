@@ -135,7 +135,7 @@ hyperparse --prepare-models
 ## 4. Run
 
 ```sh
-hyperparse doc.pdf --out pages.jsonl --md doc.md     # options: hyperparse --help
+hyperparse doc.pdf --json pages.jsonl --md doc.md     # options: hyperparse --help
 hyperparse_server --port 8080                        # options and endpoints: hyperparse_server --help
 curl localhost:8080/docs                             # full API docs, from the server itself
 curl --data-binary @doc.pdf 'localhost:8080/parse?format=markdown'
