@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstdlib>
 #include <set>
 #include <string>
 #include <string_view>
@@ -157,11 +158,23 @@ PageOrder order_page(OrderNet &net, cudaStream_t stream, int w, int h, const std
   // What each page line becomes: kept (its index in `in`), furniture, or part of a region.
   std::vector<char> dropped(n_lines, 0);
   std::vector<int> header, footer;
+  // Experiment (HP_FURN_SCORE=1): D-FINE often puts a Page-header / Page-footer box and a body box on the same lines
+  // (a form's title, a letterhead). A line stays in the body when a body region that holds it scored higher than
+  // the furniture region; image regions (logos, text inside pictures) do not count.
+  static const bool furn_score = [] {
+    const char *e = std::getenv("HP_FURN_SCORE");
+    return e && *e == '1';
+  }();
+  auto body_wins = [&](int i, float furn) {
+    for (const LayoutBox &b : layout)
+      if (!is_furniture(b.role) && !is_image_role(b.role) && b.score > furn && inside(lines[i], b)) return true;
+    return false;
+  };
   for (const LayoutBox &r : layout) {
     const bool head = is_role(r, Role::kPageHeader), foot = is_role(r, Role::kPageFooter);
     if (!head && !foot) continue;
     for (int i = 0; i < n_lines; ++i)
-      if (!dropped[i] && inside(lines[i], r)) {
+      if (!dropped[i] && inside(lines[i], r) && !(furn_score && body_wins(i, r.score))) {
         dropped[i] = 1;
         (head ? header : footer).push_back(i);
       }
